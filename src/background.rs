@@ -48,8 +48,14 @@ pub fn build(
             let sigma = (cfg.blur * scale / 4.0).max(0.5);
             let blurred = imageops::blur(&small, sigma);
             let full = imageops::resize(&blurred, w, h, FilterType::CatmullRom);
-            for (dst, src) in pm.data_mut().chunks_exact_mut(4).zip(full.as_raw().chunks_exact(4)) {
-                dst.copy_from_slice(&[src[0], src[1], src[2], 255]);
+            for (dst, src) in pm
+                .data_mut()
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(full.as_raw().as_chunks::<4>().0)
+            {
+                *dst = [src[0], src[1], src[2], 255];
             }
         }
         None => gradient_fallback(&mut pm, pal),
@@ -74,13 +80,18 @@ pub fn build(
         vec![
             GradientStop::new(0.0, Color::from_rgba8(0, 0, 0, 0)),
             GradientStop::new(0.55, Color::from_rgba8(0, 0, 0, 0)),
-            GradientStop::new(1.0, pal.base.lerp(crate::theme::Rgb(0, 0, 0), 0.6).skia(0.38)),
+            GradientStop::new(
+                1.0,
+                pal.base.lerp(crate::theme::Rgb(0, 0, 0), 0.6).skia(0.38),
+            ),
         ],
         SpreadMode::Pad,
         Transform::identity(),
     ) {
-        let mut p = Paint::default();
-        p.shader = shader;
+        let p = Paint {
+            shader,
+            ..Default::default()
+        };
         let mut pb = PathBuilder::new();
         pb.push_rect(tiny_skia::Rect::from_xywh(0.0, 0.0, w as f32, h as f32).unwrap());
         if let Some(path) = pb.finish() {
@@ -91,18 +102,26 @@ pub fn build(
     dither(&mut pm);
 
     let mut bgra = pm.data().to_vec();
-    for px in bgra.chunks_exact_mut(4) {
+    for px in bgra.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
         px[3] = 255;
     }
-    Background { width: w, height: h, rgba: pm, bgra }
+    Background {
+        width: w,
+        height: h,
+        rgba: pm,
+        bgra,
+    }
 }
 
 /// Scale to cover `w`x`h`, centre-crop.
 fn cover(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
     let (iw, ih) = img.dimensions();
     let s = (w as f32 / iw as f32).max(h as f32 / ih as f32);
-    let (nw, nh) = (((iw as f32 * s).ceil() as u32).max(w), ((ih as f32 * s).ceil() as u32).max(h));
+    let (nw, nh) = (
+        ((iw as f32 * s).ceil() as u32).max(w),
+        ((ih as f32 * s).ceil() as u32).max(h),
+    );
     let resized = imageops::resize(img, nw, nh, FilterType::Triangle);
     imageops::crop_imm(&resized, (nw - w) / 2, (nh - h) / 2, w, h).to_image()
 }
@@ -114,20 +133,30 @@ fn gradient_fallback(pm: &mut Pixmap, pal: &Palette) {
     if let Some(shader) = tiny_skia::LinearGradient::new(
         Point::from_xy(0.0, 0.0),
         Point::from_xy(w * 0.4, h),
-        vec![GradientStop::new(0.0, top.skia(1.0)), GradientStop::new(1.0, bottom.skia(1.0))],
+        vec![
+            GradientStop::new(0.0, top.skia(1.0)),
+            GradientStop::new(1.0, bottom.skia(1.0)),
+        ],
         SpreadMode::Pad,
         Transform::identity(),
     ) {
-        let mut p = Paint::default();
-        p.shader = shader;
-        pm.fill_rect(tiny_skia::Rect::from_xywh(0.0, 0.0, w, h).unwrap(), &p, Transform::identity(), None);
+        let p = Paint {
+            shader,
+            ..Default::default()
+        };
+        pm.fill_rect(
+            tiny_skia::Rect::from_xywh(0.0, 0.0, w, h).unwrap(),
+            &p,
+            Transform::identity(),
+            None,
+        );
     }
 }
 
 /// Cheap deterministic noise, kills banding in blurred gradients.
 fn dither(pm: &mut Pixmap) {
     let mut s: u32 = 0x9E37_79B9;
-    for px in pm.data_mut().chunks_exact_mut(4) {
+    for px in pm.data_mut().as_chunks_mut::<4>().0 {
         s ^= s << 13;
         s ^= s >> 17;
         s ^= s << 5;

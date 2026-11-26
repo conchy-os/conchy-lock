@@ -43,14 +43,21 @@ fn main() {
         .init();
     let cli = Cli::parse();
     if let Some(out) = &cli.png {
-        let (w, h) = cli.size.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).unwrap_or((1440, 900));
+        let (w, h) = cli
+            .size
+            .split_once('x')
+            .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+            .unwrap_or((1440, 900));
         if let Err(e) = app::render_png(out, w, h, cli.scale, cli.wallpaper.clone(), &cli.state) {
             eprintln!("conchy-lock: {e}");
             std::process::exit(1);
         }
         return;
     }
-    if let Err(e) = app::run(app::Options { demo: cli.demo, wallpaper: cli.wallpaper }) {
+    if let Err(e) = app::run(app::Options {
+        demo: cli.demo,
+        wallpaper: cli.wallpaper,
+    }) {
         eprintln!("conchy-lock: {e}");
         std::process::exit(1);
     }

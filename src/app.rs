@@ -1,7 +1,10 @@
 //! Wayland side: ext-session-lock surfaces (or one xdg window in `--demo`),
 //! keyboard input, SHM buffers and the frame loop.
 
-use std::{rc::Rc, time::{Duration, Instant}};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use anyhow::{anyhow, Result};
 use smithay_client_toolkit::{
@@ -122,7 +125,9 @@ pub fn run(opts: Options) -> Result<()> {
         cfg.wallpaper = Some(w);
     }
     let pal = Palette::load();
-    let user = std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).unwrap_or_else(|_| "user".into());
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_else(|_| "user".into());
     let wallpaper = background::load_wallpaper(&cfg);
 
     let (auth_tx, auth_rx) = channel::channel::<AuthResult>();
@@ -176,7 +181,11 @@ pub fn run(opts: Options) -> Result<()> {
         },
         password: Zeroizing::new(String::new()),
         user,
-        backend: if opts.demo { Backend::Demo } else { Backend::pam() },
+        backend: if opts.demo {
+            Backend::Demo
+        } else {
+            Backend::pam()
+        },
         auth_tx,
         locked: false,
         exit: false,
@@ -193,7 +202,9 @@ pub fn run(opts: Options) -> Result<()> {
         app.create_demo_window();
     } else {
         let state = SessionLockState::new(&globals, &qh);
-        let lock = state.lock(&qh).map_err(|e| anyhow!("compositor has no ext-session-lock: {e}"))?;
+        let lock = state
+            .lock(&qh)
+            .map_err(|e| anyhow!("compositor has no ext-session-lock: {e}"))?;
         app.lock_state = Some(state);
         app.session_lock = Some(lock);
         // Create surfaces right away: the compositor only confirms `locked`
@@ -214,10 +225,15 @@ pub fn run(opts: Options) -> Result<()> {
     }
 }
 
-
 /// Composes the repainted centre region: background crop + scene layer with
 /// the intro fade. Returns (region pixmap, x, y, still_animating).
-pub fn compose(bg: &Background, scene: &mut Scene, ui: &UiState, scale: u32, now: Instant) -> (Pixmap, u32, u32, bool) {
+pub fn compose(
+    bg: &Background,
+    scene: &mut Scene,
+    ui: &UiState,
+    scale: u32,
+    now: Instant,
+) -> (Pixmap, u32, u32, bool) {
     let (pw, ph) = (bg.width, bg.height);
     let rw = ((REGION_W * scale as f32) as u32).min(pw);
     let rh = ((REGION_H * scale as f32) as u32).min(ph);
@@ -230,16 +246,34 @@ pub fn compose(bg: &Background, scene: &mut Scene, ui: &UiState, scale: u32, now
     for row in 0..rh as usize {
         let src = ((ry as usize + row) * pw as usize + rx as usize) * 4;
         let dst = row * rw as usize * 4;
-        base.data_mut()[dst..dst + rw as usize * 4].copy_from_slice(&bg.rgba.data()[src..src + rw as usize * 4]);
+        base.data_mut()[dst..dst + rw as usize * 4]
+            .copy_from_slice(&bg.rgba.data()[src..src + rw as usize * 4]);
     }
     let fade = (now.duration_since(ui.started).as_secs_f32() / 0.35).clamp(0.0, 1.0);
     let opacity = 1.0 - (1.0 - fade).powi(3);
-    base.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint { opacity, ..Default::default() }, Transform::identity(), None);
+    base.draw_pixmap(
+        0,
+        0,
+        layer.as_ref(),
+        &PixmapPaint {
+            opacity,
+            ..Default::default()
+        },
+        Transform::identity(),
+        None,
+    );
     (base, rx, ry, animating)
 }
 
 /// Offline preview (`--png`): same pipeline, no Wayland.
-pub fn render_png(path: &std::path::Path, w: u32, h: u32, scale: u32, wallpaper: Option<std::path::PathBuf>, variant: &str) -> Result<()> {
+pub fn render_png(
+    path: &std::path::Path,
+    w: u32,
+    h: u32,
+    scale: u32,
+    wallpaper: Option<std::path::PathBuf>,
+    variant: &str,
+) -> Result<()> {
     let mut cfg = LockConfig::load();
     if let Some(w) = wallpaper {
         cfg.wallpaper = Some(w);
@@ -254,36 +288,77 @@ pub fn render_png(path: &std::path::Path, w: u32, h: u32, scale: u32, wallpaper:
     let long_ago = now - Duration::from_secs(60);
     let (time, date) = clock_strings();
     let mut ui = UiState {
-        time, date, len: 0, phase: Phase::Idle, caps: false, attempts: 0, message: None,
-        started: long_ago, phase_since: now, last_key: long_ago,
+        time,
+        date,
+        len: 0,
+        phase: Phase::Idle,
+        caps: false,
+        attempts: 0,
+        message: None,
+        started: long_ago,
+        phase_since: now,
+        last_key: long_ago,
     };
     match variant {
         "typing" => ui.len = 9,
-        "checking" => { ui.len = 9; ui.phase = Phase::Checking; ui.phase_since = now - Duration::from_millis(300); }
-        "failed" => { ui.phase = Phase::Failed; ui.attempts = 2; ui.message = Some("Wrong password · 2 attempts".into()); ui.phase_since = now - Duration::from_millis(700); }
-        "caps" => { ui.len = 3; ui.caps = true; }
+        "checking" => {
+            ui.len = 9;
+            ui.phase = Phase::Checking;
+            ui.phase_since = now - Duration::from_millis(300);
+        }
+        "failed" => {
+            ui.phase = Phase::Failed;
+            ui.attempts = 2;
+            ui.message = Some("Wrong password · 2 attempts".into());
+            ui.phase_since = now - Duration::from_millis(700);
+        }
+        "caps" => {
+            ui.len = 3;
+            ui.caps = true;
+        }
         _ => {}
     }
     let (region, rx, ry, _) = compose(&bg, &mut scene, &ui, scale, now);
     let mut full = bg.rgba.clone();
-    full.draw_pixmap(rx as i32, ry as i32, region.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    full.draw_pixmap(
+        rx as i32,
+        ry as i32,
+        region.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
     full.save_png(path).map_err(|e| anyhow!("png: {e}"))?;
     Ok(())
 }
 
 fn clock_strings() -> (String, String) {
     let n = chrono::Local::now();
-    (n.format("%H:%M").to_string(), n.format("%A, %-d %B").to_string())
+    (
+        n.format("%H:%M").to_string(),
+        n.format("%A, %-d %B").to_string(),
+    )
 }
 
 impl App {
     fn create_lock_surface(&mut self, output: wl_output::WlOutput) {
-        let Some(lock) = &self.session_lock else { return };
-        if self.surfs.iter().any(|s| s.output.as_ref() == Some(&output)) {
+        let Some(lock) = &self.session_lock else {
+            return;
+        };
+        if self
+            .surfs
+            .iter()
+            .any(|s| s.output.as_ref() == Some(&output))
+        {
             return;
         }
         let wl = self.compositor.create_surface(&self.qh);
-        let scale = self.outputs.info(&output).map(|i| i.scale_factor).unwrap_or(1).max(1);
+        let scale = self
+            .outputs
+            .info(&output)
+            .map(|i| i.scale_factor)
+            .unwrap_or(1)
+            .max(1);
         let ls = lock.create_lock_surface(wl.clone(), &output, &self.qh);
         wl.set_buffer_scale(scale);
         self.surfs.push(Surf {
@@ -364,9 +439,19 @@ impl App {
         }
 
         // Background: built lazily, cached per (physical) size.
-        let stale = self.surfs[i].bg.as_ref().map_or(true, |b| b.width != pw || b.height != ph);
+        let stale = self.surfs[i]
+            .bg
+            .as_ref()
+            .is_none_or(|b| b.width != pw || b.height != ph);
         if stale {
-            let bg = background::build(self.wallpaper.as_ref(), pw, ph, scale as f32, &self.cfg, &self.pal);
+            let bg = background::build(
+                self.wallpaper.as_ref(),
+                pw,
+                ph,
+                scale as f32,
+                &self.cfg,
+                &self.pal,
+            );
             self.surfs[i].bg = Some(Rc::new(bg));
         }
         let bg = self.surfs[i].bg.clone().unwrap();
@@ -380,7 +465,9 @@ impl App {
             SlotPool::new((pw * ph * 4) as usize * 2, &self.shm).expect("shm pool")
         });
         let stride = pw as i32 * 4;
-        let Ok((buffer, canvas)) = pool.create_buffer(pw as i32, ph as i32, stride, wl_shm::Format::Xrgb8888) else {
+        let Ok((buffer, canvas)) =
+            pool.create_buffer(pw as i32, ph as i32, stride, wl_shm::Format::Xrgb8888)
+        else {
             tracing::warn!("shm buffer allocation failed");
             return;
         };
@@ -390,7 +477,7 @@ impl App {
             let src = row * rw as usize * 4;
             let out = &mut canvas[dst..dst + rw as usize * 4];
             out.copy_from_slice(&base.data()[src..src + rw as usize * 4]);
-            for px in out.chunks_exact_mut(4) {
+            for px in out.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
                 px[3] = 255;
             }
@@ -460,7 +547,12 @@ impl App {
         self.ui.phase_since = Instant::now();
         self.ui.message = None;
         let pw = std::mem::take(&mut self.password);
-        auth::spawn(self.backend.clone(), self.user.clone(), pw, self.auth_tx.clone());
+        auth::spawn(
+            self.backend.clone(),
+            self.user.clone(),
+            pw,
+            self.auth_tx.clone(),
+        );
         self.redraw_all();
     }
 
@@ -505,15 +597,34 @@ impl App {
 // ------------------------------------------------------------------ traits --
 
 impl CompositorHandler for App {
-    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, new_factor: i32) {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        new_factor: i32,
+    ) {
         if let Some(i) = self.idx(surface) {
             self.surfs[i].scale = new_factor.max(1);
             self.surfs[i].bg = None;
             self.request_draw(i);
         }
     }
-    fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: u32) {
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
+    fn frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        _: u32,
+    ) {
         if let Some(i) = self.idx(surface) {
             self.surfs[i].frame_pending = false;
             // Either something changed while waiting, or the scene is animating
@@ -521,8 +632,22 @@ impl CompositorHandler for App {
             self.draw(i);
         }
     }
-    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
-    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
 }
 
 impl OutputHandler for App {
@@ -534,7 +659,12 @@ impl OutputHandler for App {
         self.create_lock_surface(output);
     }
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+    fn output_destroyed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
         self.surfs.retain(|s| s.output.as_ref() != Some(&output));
     }
 }
@@ -552,7 +682,14 @@ impl SessionLockHandler for App {
         });
         self.exit = true;
     }
-    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: SessionLockSurface, configure: SessionLockSurfaceConfigure, _serial: u32) {
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: SessionLockSurface,
+        configure: SessionLockSurfaceConfigure,
+        _serial: u32,
+    ) {
         let wl = surface.wl_surface().clone();
         if let Some(i) = self.idx(&wl) {
             self.surfs[i].size = configure.new_size;
@@ -566,7 +703,14 @@ impl WindowHandler for App {
     fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
         self.exit = true;
     }
-    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window, configure: WindowConfigure, _: u32) {
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        window: &Window,
+        configure: WindowConfigure,
+        _: u32,
+    ) {
         let w = configure.new_size.0.map_or(1280, |v| v.get());
         let h = configure.new_size.1.map_or(800, |v| v.get());
         if let Some(i) = self.idx(window.wl_surface()) {
@@ -582,7 +726,13 @@ impl SeatHandler for App {
         &mut self.seats
     }
     fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        cap: Capability,
+    ) {
         if cap == Capability::Keyboard && self.keyboard.is_none() {
             match self.seats.get_keyboard_with_repeat(
                 qh,
@@ -596,7 +746,13 @@ impl SeatHandler for App {
             }
         }
     }
-    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        cap: Capability,
+    ) {
         if cap == Capability::Keyboard {
             if let Some(kb) = self.keyboard.take() {
                 kb.release();
@@ -607,16 +763,65 @@ impl SeatHandler for App {
 }
 
 impl KeyboardHandler for App {
-    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {}
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
-    fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, ev: KeyEvent) {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+        _: &[u32],
+        _: &[Keysym],
+    ) {
+    }
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+    }
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        ev: KeyEvent,
+    ) {
         self.handle_key(ev);
     }
-    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, ev: KeyEvent) {
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        ev: KeyEvent,
+    ) {
         self.handle_key(ev);
     }
-    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
-    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) {
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        m: Modifiers,
+        _: RawModifiers,
+        _: u32,
+    ) {
         if self.ui.caps != m.caps_lock {
             self.ui.caps = m.caps_lock;
             self.redraw_all();

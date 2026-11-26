@@ -7,9 +7,11 @@
 
 use std::{collections::HashMap, f32::consts::PI, rc::Rc, time::Instant};
 
-use cosmic_text::{Attrs, Buffer, Color as CtColor, Family, FontSystem, Metrics, Shaping, SwashCache, Weight};
+use cosmic_text::{
+    Attrs, Buffer, Color as CtColor, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
+};
 use tiny_skia::{
-    FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, StrokeDash, Transform, LineCap,
+    FillRule, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, StrokeDash, Transform,
 };
 
 use crate::theme::{Palette, Rgb};
@@ -58,7 +60,11 @@ struct Text {
 
 impl Text {
     fn new() -> Self {
-        Self { fs: FontSystem::new(), swash: SwashCache::new(), cache: HashMap::new() }
+        Self {
+            fs: FontSystem::new(),
+            swash: SwashCache::new(),
+            cache: HashMap::new(),
+        }
     }
 
     fn get(&mut self, text: &str, px: f32, weight: u16, color: Rgb) -> Rc<Pixmap> {
@@ -78,7 +84,9 @@ impl Text {
         let line_h = (px * 1.3).ceil();
         let mut buf = Buffer::new(&mut self.fs, Metrics::new(px, line_h));
         buf.set_size(&mut self.fs, None, None);
-        let attrs = Attrs::new().family(Family::Name("JetBrainsMono Nerd Font")).weight(Weight(weight));
+        let attrs = Attrs::new()
+            .family(Family::Name("JetBrainsMono Nerd Font"))
+            .weight(Weight(weight));
         buf.set_text(&mut self.fs, text, &attrs, Shaping::Advanced);
         buf.shape_until_scroll(&mut self.fs, false);
         let width = buf.layout_runs().map(|r| r.line_w).fold(0.0_f32, f32::max);
@@ -137,7 +145,7 @@ fn ease_out_back(t: f32) -> f32 {
 
 fn round_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> tiny_skia::Path {
     let r = r.min(w / 2.0).min(h / 2.0);
-    let k = 0.552_284_75 * r;
+    let k = 0.552_284_8 * r;
     let mut pb = PathBuilder::new();
     pb.move_to(x + r, y);
     pb.line_to(x + w - r, y);
@@ -174,7 +182,12 @@ pub struct Scene {
 
 impl Scene {
     pub fn new(pal: Palette, user: String) -> Self {
-        Self { text: Text::new(), pal, user, avatar: load_avatar() }
+        Self {
+            text: Text::new(),
+            pal,
+            user,
+            avatar: load_avatar(),
+        }
     }
 
     /// Draws into `layer` (transparent, sized to the region). Returns `true`
@@ -201,7 +214,12 @@ impl Scene {
 
         // ---- greeting: "Welcome back, <user>"
         let g1 = self.text.get("Welcome back, ", 17.0 * s, 400, pal.subtext);
-        let g2 = self.text.get(&self.user.clone(), 17.0 * s, 700, pal.accent.lerp(Rgb(255, 255, 255), 0.45));
+        let g2 = self.text.get(
+            &self.user.clone(),
+            17.0 * s,
+            700,
+            pal.accent.lerp(Rgb(255, 255, 255), 0.45),
+        );
         let total = (g1.width() + g2.width()) as f32 - 8.0 * s;
         let gy = cy + 46.0 * s;
         let gx = cx - total / 2.0;
@@ -230,25 +248,69 @@ impl Scene {
                 if k < 1.0 {
                     animating = true;
                 }
-                pal.danger.lerp(if st.len > 0 { pal.accent } else { pal.text }, k)
+                pal.danger
+                    .lerp(if st.len > 0 { pal.accent } else { pal.text }, k)
             }
         };
-        let ring_alpha = if st.phase == Phase::Idle && st.len == 0 { 0.22 } else { 0.95 };
+        let ring_alpha = if st.phase == Phase::Idle && st.len == 0 {
+            0.22
+        } else {
+            0.95
+        };
 
         // soft shadow
         for i in 0..6 {
             let grow = i as f32 * 3.0 * s;
-            let p = round_rect(px - grow, py - grow + 8.0 * s, pw + 2.0 * grow, ph + 2.0 * grow, ph / 2.0 + grow);
-            layer.fill_path(&p, &paint(Rgb(0, 0, 0).skia(0.045)), FillRule::Winding, Transform::identity(), None);
+            let p = round_rect(
+                px - grow,
+                py - grow + 8.0 * s,
+                pw + 2.0 * grow,
+                ph + 2.0 * grow,
+                ph / 2.0 + grow,
+            );
+            layer.fill_path(
+                &p,
+                &paint(Rgb(0, 0, 0).skia(0.045)),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
         let body = round_rect(px, py, pw, ph, ph / 2.0);
-        layer.fill_path(&body, &paint(pal.base.skia(0.42)), FillRule::Winding, Transform::identity(), None);
-        layer.fill_path(&body, &paint(Rgb(255, 255, 255).skia(0.07)), FillRule::Winding, Transform::identity(), None);
+        layer.fill_path(
+            &body,
+            &paint(pal.base.skia(0.42)),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+        layer.fill_path(
+            &body,
+            &paint(Rgb(255, 255, 255).skia(0.07)),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
         // glow + ring
-        let mut stroke = Stroke { width: 7.0 * s, ..Default::default() };
-        layer.stroke_path(&body, &paint(ring.skia(ring_alpha * 0.16)), &stroke, Transform::identity(), None);
+        let mut stroke = Stroke {
+            width: 7.0 * s,
+            ..Default::default()
+        };
+        layer.stroke_path(
+            &body,
+            &paint(ring.skia(ring_alpha * 0.16)),
+            &stroke,
+            Transform::identity(),
+            None,
+        );
         stroke.width = 1.8 * s;
-        layer.stroke_path(&body, &paint(ring.skia(ring_alpha)), &stroke, Transform::identity(), None);
+        layer.stroke_path(
+            &body,
+            &paint(ring.skia(ring_alpha)),
+            &stroke,
+            Transform::identity(),
+            None,
+        );
 
         // placeholder / dots
         let mid_y = py + ph / 2.0;
@@ -260,7 +322,11 @@ impl Scene {
             let max_visible = ((pw - 90.0 * s) / spacing).floor().max(1.0) as usize;
             let n = st.len.min(max_visible);
             let start_x = px + pw / 2.0 - (n.saturating_sub(1)) as f32 * spacing / 2.0;
-            let dim = if st.phase == Phase::Checking { 0.5 } else { 1.0 };
+            let dim = if st.phase == Phase::Checking {
+                0.5
+            } else {
+                1.0
+            };
             let age = now.duration_since(st.last_key).as_secs_f32();
             for i in 0..n {
                 let mut r = 5.2 * s;
@@ -268,7 +334,11 @@ impl Scene {
                     r *= ease_out_back(age / 0.18);
                     animating = true;
                 }
-                let color = if st.phase == Phase::Failed { pal.danger } else { pal.text };
+                let color = if st.phase == Phase::Failed {
+                    pal.danger
+                } else {
+                    pal.text
+                };
                 layer.fill_path(
                     &circle(start_x + i as f32 * spacing, mid_y, r.max(0.1)),
                     &paint(color.skia(0.95 * dim)),
@@ -296,8 +366,18 @@ impl Scene {
                 }
             }
             if let Some(path) = pb.finish() {
-                let st = Stroke { width: 2.4 * s, line_cap: LineCap::Round, ..Default::default() };
-                layer.stroke_path(&path, &paint(pal.accent.skia(1.0)), &st, Transform::identity(), None);
+                let st = Stroke {
+                    width: 2.4 * s,
+                    line_cap: LineCap::Round,
+                    ..Default::default()
+                };
+                layer.stroke_path(
+                    &path,
+                    &paint(pal.accent.skia(1.0)),
+                    &st,
+                    Transform::identity(),
+                    None,
+                );
             }
         }
         let _ = StrokeDash::new; // keep import used if dashes are added later
@@ -325,7 +405,13 @@ impl Scene {
                 let (cw, ch) = (t.width() as f32 + 8.0 * s, 30.0 * s);
                 let (chip_x, chip_y) = (cx - cw / 2.0, py + ph + 28.0 * s - ch / 2.0);
                 let chip = round_rect(chip_x, chip_y, cw, ch, ch / 2.0);
-                layer.fill_path(&chip, &paint(pal.base.lerp(Rgb(0, 0, 0), 0.4).skia(0.62 * alpha)), FillRule::Winding, Transform::identity(), None);
+                layer.fill_path(
+                    &chip,
+                    &paint(pal.base.lerp(Rgb(0, 0, 0), 0.4).skia(0.62 * alpha)),
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
                 self.blit_center(layer, &t, cx, py + ph + 28.0 * s, alpha);
             }
         }
@@ -344,14 +430,33 @@ impl Scene {
     }
 
     fn blit(&self, layer: &mut Pixmap, pm: &Pixmap, x: f32, y: f32, opacity: f32) {
-        let pp = PixmapPaint { opacity, ..Default::default() };
-        layer.draw_pixmap(x.round() as i32, y.round() as i32, pm.as_ref(), &pp, Transform::identity(), None);
+        let pp = PixmapPaint {
+            opacity,
+            ..Default::default()
+        };
+        layer.draw_pixmap(
+            x.round() as i32,
+            y.round() as i32,
+            pm.as_ref(),
+            &pp,
+            Transform::identity(),
+            None,
+        );
     }
 
     fn draw_avatar(&mut self, layer: &mut Pixmap, cx: f32, cy: f32, r: f32, pal: &Palette, s: f32) {
         // halo
-        let mut ring = Stroke { width: 6.0 * s, ..Default::default() };
-        layer.stroke_path(&circle(cx, cy, r + 2.0 * s), &paint(pal.accent.skia(0.14)), &ring, Transform::identity(), None);
+        let mut ring = Stroke {
+            width: 6.0 * s,
+            ..Default::default()
+        };
+        layer.stroke_path(
+            &circle(cx, cy, r + 2.0 * s),
+            &paint(pal.accent.skia(0.14)),
+            &ring,
+            Transform::identity(),
+            None,
+        );
         ring.width = 2.0 * s;
 
         if let Some(av) = &self.avatar {
@@ -365,18 +470,43 @@ impl Scene {
                 1.0,
                 Transform::from_translate(cx - r, cy - r),
             );
-            let mut p = Paint::default();
-            p.shader = shader;
-            p.anti_alias = true;
-            layer.fill_path(&circle(cx, cy, r), &p, FillRule::Winding, Transform::identity(), None);
+            let p = Paint {
+                shader,
+                anti_alias: true,
+                ..Default::default()
+            };
+            layer.fill_path(
+                &circle(cx, cy, r),
+                &p,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         } else {
-            layer.fill_path(&circle(cx, cy, r), &paint(pal.accent.lerp(pal.base, 0.45).skia(1.0)), FillRule::Winding, Transform::identity(), None);
-            let initial = self.user.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+            layer.fill_path(
+                &circle(cx, cy, r),
+                &paint(pal.accent.lerp(pal.base, 0.45).skia(1.0)),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+            let initial = self
+                .user
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_default();
             let t = self.text.get(&initial, 28.0 * s, 700, pal.text);
             let pm = t;
             self.blit_center(layer, &pm, cx, cy, 1.0);
         }
-        layer.stroke_path(&circle(cx, cy, r), &paint(Rgb(255, 255, 255).skia(0.28)), &ring, Transform::identity(), None);
+        layer.stroke_path(
+            &circle(cx, cy, r),
+            &paint(Rgb(255, 255, 255).skia(0.28)),
+            &ring,
+            Transform::identity(),
+            None,
+        );
     }
 }
 
@@ -387,7 +517,10 @@ fn scale_square(src: &Pixmap, size: u32) -> Pixmap {
         0,
         0,
         src.as_ref(),
-        &PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() },
+        &PixmapPaint {
+            quality: tiny_skia::FilterQuality::Bilinear,
+            ..Default::default()
+        },
         Transform::from_scale(k, k),
         None,
     );
@@ -397,18 +530,33 @@ fn scale_square(src: &Pixmap, size: u32) -> Pixmap {
 /// `~/.face` (the classic avatar location), cropped to a square.
 fn load_avatar() -> Option<Pixmap> {
     let home = std::env::var_os("HOME")?;
-    let img = image::open(std::path::Path::new(&home).join(".face")).ok()?.to_rgba8();
+    let img = image::open(std::path::Path::new(&home).join(".face"))
+        .ok()?
+        .to_rgba8();
     let side = img.width().min(img.height());
-    let sq = image::imageops::crop_imm(&img, (img.width() - side) / 2, (img.height() - side) / 2, side, side).to_image();
+    let sq = image::imageops::crop_imm(
+        &img,
+        (img.width() - side) / 2,
+        (img.height() - side) / 2,
+        side,
+        side,
+    )
+    .to_image();
     let mut pm = Pixmap::new(side, side)?;
-    for (dst, src) in pm.data_mut().chunks_exact_mut(4).zip(sq.as_raw().chunks_exact(4)) {
+    for (dst, src) in pm
+        .data_mut()
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(sq.as_raw().as_chunks::<4>().0)
+    {
         let a = src[3] as u32;
-        dst.copy_from_slice(&[
+        *dst = [
             (src[0] as u32 * a / 255) as u8,
             (src[1] as u32 * a / 255) as u8,
             (src[2] as u32 * a / 255) as u8,
             src[3],
-        ]);
+        ];
     }
     Some(pm)
 }

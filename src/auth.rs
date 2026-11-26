@@ -16,7 +16,9 @@ pub enum AuthResult {
 
 #[derive(Clone)]
 pub enum Backend {
-    Pam { service: String },
+    Pam {
+        service: String,
+    },
     /// `--demo`: password is literally "demo". Never used when actually locking.
     Demo,
 }
@@ -31,16 +33,13 @@ impl Backend {
             tracing::warn!("/etc/pam.d/conchy-lock missing, falling back to `login`");
             "login"
         };
-        Backend::Pam { service: service.into() }
+        Backend::Pam {
+            service: service.into(),
+        }
     }
 }
 
-pub fn spawn(
-    backend: Backend,
-    user: String,
-    password: Zeroizing<String>,
-    tx: Sender<AuthResult>,
-) {
+pub fn spawn(backend: Backend, user: String, password: Zeroizing<String>, tx: Sender<AuthResult>) {
     thread::spawn(move || {
         let result = match backend {
             Backend::Demo => {
@@ -54,7 +53,9 @@ pub fn spawn(
             Backend::Pam { service } => match pam::Client::with_password(&service) {
                 Err(e) => AuthResult::Error(e.to_string()),
                 Ok(mut client) => {
-                    client.conversation_mut().set_credentials(&user, password.as_str());
+                    client
+                        .conversation_mut()
+                        .set_credentials(&user, password.as_str());
                     match client.authenticate() {
                         Ok(()) => AuthResult::Ok,
                         Err(_) => AuthResult::Denied,

@@ -28,7 +28,12 @@ impl Rgb {
     }
 
     pub fn skia(self, alpha: f32) -> tiny_skia::Color {
-        tiny_skia::Color::from_rgba8(self.0, self.1, self.2, (alpha.clamp(0.0, 1.0) * 255.0) as u8)
+        tiny_skia::Color::from_rgba8(
+            self.0,
+            self.1,
+            self.2,
+            (alpha.clamp(0.0, 1.0) * 255.0) as u8,
+        )
     }
 
     pub fn lerp(self, o: Rgb, t: f32) -> Rgb {
@@ -139,7 +144,11 @@ pub struct LockConfig {
 
 impl Default for LockConfig {
     fn default() -> Self {
-        Self { wallpaper: None, blur: 28.0, dim: 0.16 }
+        Self {
+            wallpaper: None,
+            blur: 28.0,
+            dim: 0.16,
+        }
     }
 }
 
@@ -153,7 +162,11 @@ impl LockConfig {
             tracing::warn!("lock.kdl: parse error, using defaults");
             return cfg;
         };
-        if let Some(p) = doc.get("wallpaper").and_then(|n| n.get(0)).and_then(|e| e.value().as_string()) {
+        if let Some(p) = doc
+            .get("wallpaper")
+            .and_then(|n| n.get(0))
+            .and_then(|e| e.value().as_string())
+        {
             cfg.wallpaper = Some(expand(p));
         }
         let num = |name: &str| {
