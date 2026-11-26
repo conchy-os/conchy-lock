@@ -48,8 +48,10 @@
 On Void Linux (`glibc`), install:
 
 ```sh
-xbps-install -y rust cargo pkg-config gcc clang pam-devel wayland-devel libxkbcommon-devel
+xbps-install -y rust cargo pkg-config gcc clang clang21-devel pam-devel wayland-devel libxkbcommon-devel
 ```
+
+(`clang-sys` in `pam-sys` searches for unversioned `libclang.so`, which on Void lives under `/usr/lib/llvm/*/lib` from `clang*-devel`, so set `export LIBCLANG_PATH=$(dirname "$(find /usr/lib/llvm -name 'libclang.so' | head -n1)")` when building on Void.)
 
 (CI containers starting from `ghcr.io/void-linux/void-glibc-full:latest` also install `git bash zstd`.)
 

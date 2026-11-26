@@ -15,7 +15,10 @@ jobs:
     steps:
       - name: Install Void Linux build dependencies
         shell: sh
-        run: xbps-install -Suy xbps && xbps-install -uy && xbps-install -y rust cargo git bash zstd pkg-config gcc clang pam-devel wayland-devel libxkbcommon-devel && git config --global --add safe.directory '*'
+        run: |
+          xbps-install -Suy xbps && xbps-install -uy && xbps-install -y rust cargo git bash zstd pkg-config gcc clang clang21-devel pam-devel wayland-devel libxkbcommon-devel
+          git config --global --add safe.directory '*'
+          echo "LIBCLANG_PATH=$(dirname "$(find /usr/lib/llvm -name 'libclang.so' | head -n1)")" >> "$GITHUB_ENV"
 
       - name: Checkout repository
         uses: actions/checkout@v4
