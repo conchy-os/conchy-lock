@@ -285,17 +285,27 @@ name = "conchy-lock"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "chrono",
  "clap",
- "cosmic-text",
- "image",
- "kdl",
+ "conchy-lock-ui",
  "pam",
  "smithay-client-toolkit",
- "tiny-skia",
  "tracing",
  "tracing-subscriber",
  "wayland-client",
+ "zeroize",
+]
+
+[[package]]
+name = "conchy-lock-ui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "cosmic-text",
+ "image",
+ "kdl",
+ "tiny-skia",
+ "tracing",
  "zeroize",
 ]
 

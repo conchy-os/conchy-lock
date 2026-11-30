@@ -28,3 +28,7 @@ Then bind `conchy-lock` to a key / call it from your idle daemon (`lock_cmd`).
 
 `~/.config/conchy/theme.kdl` supplies the palette (base16), `~/.config/conchy/lock.kdl` the wallpaper, blur and dim.
 `~/.face` is used as the avatar if present.
+
+## Shared UI Crate
+
+`crates/ui` (`conchy-lock-ui`) contains the shared `tiny-skia` scene, layout geometry, password input state machine, theme/config loader, and `--png` preview renderer used by `conchy-lock` and `conchy-greet` (with no Wayland or PAM dependencies).

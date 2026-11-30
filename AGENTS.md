@@ -34,12 +34,16 @@
 - **No sibling path dependencies**: `Cargo.toml` must use registry crates only — never add `path = "../..."` dependencies to sibling Conchy repositories.
 - **Comment language**: All comments, docstrings, and documentation in this repository are in **English**. Preserve existing unrelated comments and docstrings, and write new ones in English.
 - **Code layout**:
+  - `crates/ui` (`conchy-lock-ui`) — shared lock/greeter UI library crate (no Wayland or PAM dependencies)
+    - `crates/ui/src/theme.rs` — KDL config & palette loading (`theme.kdl` base16 with Nord fallback, `lock.kdl`)
+    - `crates/ui/src/background.rs` — cover-scaling, downsampled Gaussian blur, vignette, dithering, BGRA conversion
+    - `crates/ui/src/layout.rs` — shared geometry metrics (`Layout`, `Rect`, `region_rect`, `REGION_W`/`REGION_H`)
+    - `crates/ui/src/input.rs` — zeroized password buffer, edit/submit/failure state machine (`PasswordInput`, `UiState`, `Phase`)
+    - `crates/ui/src/scene.rs` — `tiny-skia` + `cosmic-text` lock/greeter UI drawing and animation math
+    - `crates/ui/src/preview.rs` — frame compositing, `Xrgb8888` SHM renderer, and offline `--png` preview API
   - `src/main.rs` — CLI parsing (`--demo`, `--wallpaper`, `--png`, `--state`, `--size`, `--scale`)
-  - `src/app.rs` — Wayland / `ext-session-lock-v1` / `--demo` `xdg_shell` event loop, SHM buffers, PNG preview entry point
+  - `src/app.rs` — Wayland / `ext-session-lock-v1` / `--demo` `xdg_shell` event loop and SHM buffers
   - `src/auth.rs` — worker-thread PAM authentication (with `Backend::Demo` for `--demo`)
-  - `src/background.rs` — cover-scaling, downsampled Gaussian blur, vignette, dithering, BGRA conversion
-  - `src/scene.rs` — `tiny-skia` + `cosmic-text` lock UI drawing and animation math (no Wayland dependency)
-  - `src/theme.rs` — KDL config & palette loading (`theme.kdl` base16 with Nord fallback, `lock.kdl`)
   - `config/lock.kdl` — sample lock configuration
   - `packaging/pam.d/conchy-lock` — PAM service file mirroring `login`
 

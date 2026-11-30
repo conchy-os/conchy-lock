@@ -1,14 +1,17 @@
 //! Wallpaper -> cover-scaled, blurred, dimmed background, built once per
 //! output size and cached. Frames then only repaint the small centre region.
 
+use std::path::Path;
+
 use image::{imageops, imageops::FilterType, RgbaImage};
 use tiny_skia::{
     Color, FillRule, GradientStop, Paint, PathBuilder, Pixmap, Point, RadialGradient, SpreadMode,
     Transform,
 };
 
-use crate::theme::{LockConfig, Palette};
+use crate::theme::{LockConfig, Palette, Rgb};
 
+/// Pre-rendered background in both premultiplied RGBA and `wl_shm` BGRA (`Xrgb8888`) formats.
 pub struct Background {
     pub width: u32,
     pub height: u32,
@@ -18,8 +21,14 @@ pub struct Background {
     pub bgra: Vec<u8>,
 }
 
+/// Loads the configured wallpaper image from `cfg.wallpaper`, logging a warning on failure.
 pub fn load_wallpaper(cfg: &LockConfig) -> Option<RgbaImage> {
     let path = cfg.wallpaper.as_ref()?;
+    load_wallpaper_path(path)
+}
+
+/// Loads an RGBA wallpaper image from `path`, returning `None` if opening fails.
+pub fn load_wallpaper_path(path: &Path) -> Option<RgbaImage> {
     match image::open(path) {
         Ok(img) => Some(img.to_rgba8()),
         Err(e) => {
@@ -29,6 +38,7 @@ pub fn load_wallpaper(cfg: &LockConfig) -> Option<RgbaImage> {
     }
 }
 
+/// Builds a blurred, dimmed, vignetted background of physical dimensions `w x h`.
 pub fn build(
     wallpaper: Option<&RgbaImage>,
     w: u32,
@@ -37,6 +47,8 @@ pub fn build(
     cfg: &LockConfig,
     pal: &Palette,
 ) -> Background {
+    let w = w.max(1);
+    let h = h.max(1);
     let mut pm = Pixmap::new(w, h).expect("non-zero size");
 
     match wallpaper {
@@ -80,10 +92,7 @@ pub fn build(
         vec![
             GradientStop::new(0.0, Color::from_rgba8(0, 0, 0, 0)),
             GradientStop::new(0.55, Color::from_rgba8(0, 0, 0, 0)),
-            GradientStop::new(
-                1.0,
-                pal.base.lerp(crate::theme::Rgb(0, 0, 0), 0.6).skia(0.38),
-            ),
+            GradientStop::new(1.0, pal.base.lerp(Rgb(0, 0, 0), 0.6).skia(0.38)),
         ],
         SpreadMode::Pad,
         Transform::identity(),
@@ -117,6 +126,8 @@ pub fn build(
 /// Scale to cover `w`x`h`, centre-crop.
 fn cover(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
     let (iw, ih) = img.dimensions();
+    let iw = iw.max(1);
+    let ih = ih.max(1);
     let s = (w as f32 / iw as f32).max(h as f32 / ih as f32);
     let (nw, nh) = (
         ((iw as f32 * s).ceil() as u32).max(w),
@@ -129,7 +140,7 @@ fn cover(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
 fn gradient_fallback(pm: &mut Pixmap, pal: &Palette) {
     let (w, h) = (pm.width() as f32, pm.height() as f32);
     let top = pal.base.lerp(pal.accent, 0.22);
-    let bottom = pal.base.lerp(crate::theme::Rgb(0, 0, 0), 0.35);
+    let bottom = pal.base.lerp(Rgb(0, 0, 0), 0.35);
     if let Some(shader) = tiny_skia::LinearGradient::new(
         Point::from_xy(0.0, 0.0),
         Point::from_xy(w * 0.4, h),
@@ -164,5 +175,34 @@ fn dither(pm: &mut Pixmap) {
         for c in &mut px[..3] {
             *c = (*c as i16 + n).clamp(0, 255) as u8;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_fallback_and_wallpaper_backgrounds() {
+        let cfg = LockConfig::default();
+        let pal = Palette::default();
+
+        let fallback = build(None, 320, 200, 1.0, &cfg, &pal);
+        assert_eq!(fallback.width, 320);
+        assert_eq!(fallback.height, 200);
+        assert_eq!(fallback.bgra.len(), 320 * 200 * 4);
+        assert_eq!(fallback.rgba.data().len(), fallback.bgra.len());
+
+        let wp = RgbaImage::from_pixel(64, 64, image::Rgba([40, 80, 120, 255]));
+        let blurred = build(Some(&wp), 120, 80, 2.0, &cfg, &pal);
+        assert_eq!(blurred.width, 120);
+        assert_eq!(blurred.height, 80);
+        // Verify alpha channel is opaque in BGRA output.
+        assert!(blurred
+            .bgra
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| px[3] == 255));
     }
 }

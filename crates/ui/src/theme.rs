@@ -1,8 +1,8 @@
-//! Palette + lock configuration.
+//! Palette and lock/greeter visual configuration.
 //!
 //! Colors come from `~/.config/conchy/theme.kdl` (the same base16 theme the
-//! shell uses) so the lock screen always matches the rest of the desktop.
-//! Lock-specific options live in `~/.config/conchy/lock.kdl`:
+//! shell uses) so the lock and greeter screens always match the rest of the
+//! desktop. Lock-specific options live in `~/.config/conchy/lock.kdl`:
 //!
 //! ```kdl
 //! wallpaper "~/wallpapers/h_1.jpg"
@@ -10,14 +10,16 @@
 //! dim 0.30     // 0..1 darkening on top of the blurred wallpaper
 //! ```
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use kdl::KdlDocument;
 
-#[derive(Clone, Copy, Debug)]
+/// RGB color triplet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 impl Rgb {
+    /// Parses a `#RRGGBB` or `RRGGBB` hex string (ignoring trailing alpha bytes if present).
     pub fn parse(s: &str) -> Option<Self> {
         let s = s.trim().trim_start_matches('#');
         if s.len() < 6 {
@@ -27,6 +29,7 @@ impl Rgb {
         Some(Rgb(p(0)?, p(2)?, p(4)?))
     }
 
+    /// Converts to a `tiny_skia::Color` with the given normalized opacity (`0.0..=1.0`).
     pub fn skia(self, alpha: f32) -> tiny_skia::Color {
         tiny_skia::Color::from_rgba8(
             self.0,
@@ -36,13 +39,15 @@ impl Rgb {
         )
     }
 
+    /// Linearly interpolates between `self` and `other` with `t` clamped to `0.0..=1.0`.
     pub fn lerp(self, o: Rgb, t: f32) -> Rgb {
         let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t.clamp(0.0, 1.0)) as u8;
         Rgb(m(self.0, o.0), m(self.1, o.1), m(self.2, o.2))
     }
 }
 
-#[derive(Clone, Debug)]
+/// Semantic color palette mapped from base16 `theme.kdl` (Nord fallback).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub base: Rgb,
     pub surface: Rgb,
@@ -70,7 +75,8 @@ impl Default for Palette {
     }
 }
 
-fn config_dir() -> PathBuf {
+/// Returns the Conchy OS configuration directory (`$XDG_CONFIG_HOME/conchy` or `~/.config/conchy`).
+pub fn conchy_config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
@@ -78,7 +84,8 @@ fn config_dir() -> PathBuf {
         .join("conchy")
 }
 
-fn expand(path: &str) -> PathBuf {
+/// Expands a leading `~/` against `$HOME`.
+pub fn expand_tilde(path: &str) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/") {
         if let Some(home) = std::env::var_os("HOME") {
             return PathBuf::from(home).join(rest);
@@ -88,17 +95,33 @@ fn expand(path: &str) -> PathBuf {
 }
 
 impl Palette {
+    /// Loads `theme.kdl` from [`conchy_config_dir()`], falling back to Nord.
     pub fn load() -> Self {
+        Self::load_from_dir(&conchy_config_dir())
+    }
+
+    /// Loads `theme.kdl` from an explicit Conchy config directory, falling back to Nord.
+    pub fn load_from_dir(dir: &Path) -> Self {
+        Self::load_from_file(&dir.join("theme.kdl"))
+    }
+
+    /// Loads a palette from a specific `theme.kdl` path, falling back to Nord.
+    pub fn load_from_file(path: &Path) -> Self {
         let mut pal = Self::default();
-        let Ok(src) = std::fs::read_to_string(config_dir().join("theme.kdl")) else {
+        let Ok(src) = std::fs::read_to_string(path) else {
             return pal;
         };
+        Self::parse_kdl(&src, &mut pal);
+        pal
+    }
+
+    fn parse_kdl(src: &str, pal: &mut Self) {
         let Ok(doc) = src.parse::<KdlDocument>() else {
             tracing::warn!("theme.kdl: parse error, using Nord");
-            return pal;
+            return;
         };
         let Some(b16) = doc.get("base16").and_then(|n| n.children()) else {
-            return pal;
+            return;
         };
         let get = |name: &str| {
             b16.get(name)
@@ -130,15 +153,16 @@ impl Palette {
         if let Some(c) = get("base0a") {
             pal.warn = c;
         }
-        pal
     }
 }
 
-#[derive(Clone, Debug)]
+/// Lock/greeter background configuration loaded from `lock.kdl`.
+#[derive(Clone, Debug, PartialEq)]
 pub struct LockConfig {
     pub wallpaper: Option<PathBuf>,
     /// Blur radius in logical pixels.
     pub blur: f32,
+    /// Dimming opacity (`0.0..=1.0`) applied over the blurred wallpaper.
     pub dim: f32,
 }
 
@@ -153,21 +177,37 @@ impl Default for LockConfig {
 }
 
 impl LockConfig {
+    /// Loads `lock.kdl` from [`conchy_config_dir()`], falling back to defaults.
     pub fn load() -> Self {
+        Self::load_from_dir(&conchy_config_dir())
+    }
+
+    /// Loads `lock.kdl` from an explicit Conchy config directory, falling back to defaults.
+    pub fn load_from_dir(dir: &Path) -> Self {
+        Self::load_from_file(&dir.join("lock.kdl"))
+    }
+
+    /// Loads lock configuration from a specific `lock.kdl` path, falling back to defaults.
+    pub fn load_from_file(path: &Path) -> Self {
         let mut cfg = Self::default();
-        let Ok(src) = std::fs::read_to_string(config_dir().join("lock.kdl")) else {
+        let Ok(src) = std::fs::read_to_string(path) else {
             return cfg;
         };
+        Self::parse_kdl(&src, &mut cfg);
+        cfg
+    }
+
+    fn parse_kdl(src: &str, cfg: &mut Self) {
         let Ok(doc) = src.parse::<KdlDocument>() else {
             tracing::warn!("lock.kdl: parse error, using defaults");
-            return cfg;
+            return;
         };
         if let Some(p) = doc
             .get("wallpaper")
             .and_then(|n| n.get(0))
             .and_then(|e| e.value().as_string())
         {
-            cfg.wallpaper = Some(expand(p));
+            cfg.wallpaper = Some(expand_tilde(p));
         }
         let num = |name: &str| {
             doc.get(name).and_then(|n| n.get(0)).and_then(|e| {
@@ -176,11 +216,59 @@ impl LockConfig {
             })
         };
         if let Some(v) = num("blur") {
-            cfg.blur = v as f32;
+            cfg.blur = (v as f32).max(0.0);
         }
         if let Some(v) = num("dim") {
             cfg.dim = (v as f32).clamp(0.0, 1.0);
         }
-        cfg
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rgb_parse_and_lerp() {
+        assert_eq!(Rgb::parse("#2e3440"), Some(Rgb(0x2e, 0x34, 0x40)));
+        assert_eq!(Rgb::parse("eceff4"), Some(Rgb(0xec, 0xef, 0xf4)));
+        assert_eq!(Rgb::parse("bad"), None);
+        assert_eq!(
+            Rgb(0, 100, 200).lerp(Rgb(100, 200, 0), 0.5),
+            Rgb(50, 150, 100)
+        );
+    }
+
+    #[test]
+    fn palette_parses_base16_kdl_and_keeps_fallback() {
+        let mut pal = Palette::default();
+        Palette::parse_kdl(
+            r##"
+            base16 {
+                base00 "#11111b"
+                base0e "#cba6f7"
+            }
+            "##,
+            &mut pal,
+        );
+        assert_eq!(pal.base, Rgb(0x11, 0x11, 0x1b));
+        assert_eq!(pal.accent, Rgb(0xcb, 0xa6, 0xf7));
+        assert_eq!(pal.text, Palette::default().text);
+    }
+
+    #[test]
+    fn lock_config_parses_and_clamps() {
+        let mut cfg = LockConfig::default();
+        LockConfig::parse_kdl(
+            r#"
+            wallpaper "/tmp/wall.png"
+            blur 32
+            dim 1.5
+            "#,
+            &mut cfg,
+        );
+        assert_eq!(cfg.wallpaper, Some(PathBuf::from("/tmp/wall.png")));
+        assert_eq!(cfg.blur, 32.0);
+        assert_eq!(cfg.dim, 1.0);
     }
 }

@@ -7,6 +7,10 @@ use std::{
 };
 
 use anyhow::{anyhow, Result};
+use conchy_lock_ui::{
+    background, clock_strings, render_frame_xrgb, Background, LockConfig, Palette, PasswordInput,
+    RgbaImage, Scene,
+};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_compositor, delegate_keyboard, delegate_output, delegate_registry, delegate_seat,
@@ -22,7 +26,7 @@ use smithay_client_toolkit::{
         client::{
             globals::registry_queue_init,
             protocol::{wl_keyboard, wl_output, wl_seat, wl_shm, wl_surface},
-            Connection, Proxy, QueueHandle,
+            Connection, QueueHandle,
         },
     },
     registry::{ProvidesRegistryState, RegistryState},
@@ -44,15 +48,8 @@ use smithay_client_toolkit::{
     },
     shm::{slot::SlotPool, Shm, ShmHandler},
 };
-use tiny_skia::{Pixmap, PixmapPaint, Transform};
-use zeroize::Zeroizing;
 
-use crate::{
-    auth::{self, AuthResult, Backend},
-    background::{self, Background},
-    scene::{Phase, Scene, UiState, REGION_H, REGION_W},
-    theme::{LockConfig, Palette},
-};
+use crate::auth::{self, AuthResult, Backend};
 
 pub struct Options {
     pub demo: bool,
@@ -96,11 +93,10 @@ pub struct App {
 
     cfg: LockConfig,
     pal: Palette,
-    wallpaper: Option<image::RgbaImage>,
+    wallpaper: Option<RgbaImage>,
     scene: Scene,
 
-    ui: UiState,
-    password: Zeroizing<String>,
+    input: PasswordInput,
     user: String,
     backend: Backend,
     auth_tx: channel::Sender<AuthResult>,
@@ -114,7 +110,7 @@ pub fn run(opts: Options) -> Result<()> {
     let conn = Connection::connect_to_env()?;
     let (globals, event_queue) = registry_queue_init(&conn)?;
     let qh = event_queue.handle();
-    let event_loop: EventLoop<App> = EventLoop::try_new()?;
+    let mut event_loop: EventLoop<App> = EventLoop::try_new()?;
     let loop_handle = event_loop.handle();
     WaylandSource::new(conn.clone(), event_queue)
         .insert(loop_handle.clone())
@@ -167,19 +163,7 @@ pub fn run(opts: Options) -> Result<()> {
         cfg,
         pal,
         wallpaper,
-        ui: UiState {
-            time,
-            date,
-            len: 0,
-            phase: Phase::Idle,
-            caps: false,
-            attempts: 0,
-            message: None,
-            started: now,
-            phase_since: now,
-            last_key: now - Duration::from_secs(10),
-        },
-        password: Zeroizing::new(String::new()),
+        input: PasswordInput::new(time, date, now),
         user,
         backend: if opts.demo {
             Backend::Demo
@@ -193,9 +177,8 @@ pub fn run(opts: Options) -> Result<()> {
     };
 
     // Let outputs/seats announce themselves before we lock.
-    let mut eq_dummy = event_loop; // keep ownership explicit
-    eq_dummy.dispatch(Duration::from_millis(50), &mut app)?;
-    eq_dummy.dispatch(Duration::from_millis(50), &mut app)?;
+    event_loop.dispatch(Duration::from_millis(50), &mut app)?;
+    event_loop.dispatch(Duration::from_millis(50), &mut app)?;
 
     if opts.demo {
         app.xdg = Some(XdgShell::bind(&globals, &qh).map_err(|e| anyhow!("xdg_shell: {e}"))?);
@@ -216,128 +199,13 @@ pub fn run(opts: Options) -> Result<()> {
     }
 
     while !app.exit {
-        eq_dummy.dispatch(None, &mut app)?;
+        event_loop.dispatch(None, &mut app)?;
     }
 
     match app.exit_error {
         Some(e) => Err(anyhow!(e)),
         None => Ok(()),
     }
-}
-
-/// Composes the repainted centre region: background crop + scene layer with
-/// the intro fade. Returns (region pixmap, x, y, still_animating).
-pub fn compose(
-    bg: &Background,
-    scene: &mut Scene,
-    ui: &UiState,
-    scale: u32,
-    now: Instant,
-) -> (Pixmap, u32, u32, bool) {
-    let (pw, ph) = (bg.width, bg.height);
-    let rw = ((REGION_W * scale as f32) as u32).min(pw);
-    let rh = ((REGION_H * scale as f32) as u32).min(ph);
-    let (rx, ry) = ((pw - rw) / 2, (ph - rh) / 2);
-
-    let mut layer = Pixmap::new(rw, rh).unwrap();
-    let animating = scene.draw(&mut layer, ui, scale as f32, now);
-
-    let mut base = Pixmap::new(rw, rh).unwrap();
-    for row in 0..rh as usize {
-        let src = ((ry as usize + row) * pw as usize + rx as usize) * 4;
-        let dst = row * rw as usize * 4;
-        base.data_mut()[dst..dst + rw as usize * 4]
-            .copy_from_slice(&bg.rgba.data()[src..src + rw as usize * 4]);
-    }
-    let fade = (now.duration_since(ui.started).as_secs_f32() / 0.35).clamp(0.0, 1.0);
-    let opacity = 1.0 - (1.0 - fade).powi(3);
-    base.draw_pixmap(
-        0,
-        0,
-        layer.as_ref(),
-        &PixmapPaint {
-            opacity,
-            ..Default::default()
-        },
-        Transform::identity(),
-        None,
-    );
-    (base, rx, ry, animating)
-}
-
-/// Offline preview (`--png`): same pipeline, no Wayland.
-pub fn render_png(
-    path: &std::path::Path,
-    w: u32,
-    h: u32,
-    scale: u32,
-    wallpaper: Option<std::path::PathBuf>,
-    variant: &str,
-) -> Result<()> {
-    let mut cfg = LockConfig::load();
-    if let Some(w) = wallpaper {
-        cfg.wallpaper = Some(w);
-    }
-    let pal = Palette::load();
-    let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
-    let wp = background::load_wallpaper(&cfg);
-    let bg = background::build(wp.as_ref(), w * scale, h * scale, scale as f32, &cfg, &pal);
-    let mut scene = Scene::new(pal, user);
-
-    let now = Instant::now();
-    let long_ago = now - Duration::from_secs(60);
-    let (time, date) = clock_strings();
-    let mut ui = UiState {
-        time,
-        date,
-        len: 0,
-        phase: Phase::Idle,
-        caps: false,
-        attempts: 0,
-        message: None,
-        started: long_ago,
-        phase_since: now,
-        last_key: long_ago,
-    };
-    match variant {
-        "typing" => ui.len = 9,
-        "checking" => {
-            ui.len = 9;
-            ui.phase = Phase::Checking;
-            ui.phase_since = now - Duration::from_millis(300);
-        }
-        "failed" => {
-            ui.phase = Phase::Failed;
-            ui.attempts = 2;
-            ui.message = Some("Wrong password · 2 attempts".into());
-            ui.phase_since = now - Duration::from_millis(700);
-        }
-        "caps" => {
-            ui.len = 3;
-            ui.caps = true;
-        }
-        _ => {}
-    }
-    let (region, rx, ry, _) = compose(&bg, &mut scene, &ui, scale, now);
-    let mut full = bg.rgba.clone();
-    full.draw_pixmap(
-        rx as i32,
-        ry as i32,
-        region.as_ref(),
-        &PixmapPaint::default(),
-        Transform::identity(),
-        None,
-    );
-    full.save_png(path).map_err(|e| anyhow!("png: {e}"))?;
-    Ok(())
-}
-
-fn clock_strings() -> (String, String) {
-    let n = chrono::Local::now();
-    (
-        n.format("%H:%M").to_string(),
-        n.format("%A, %-d %B").to_string(),
-    )
 }
 
 impl App {
@@ -401,9 +269,7 @@ impl App {
 
     fn tick(&mut self) {
         let (time, date) = clock_strings();
-        if time != self.ui.time || date != self.ui.date {
-            self.ui.time = time;
-            self.ui.date = date;
+        if self.input.set_clock(time, date) {
             self.redraw_all();
         }
     }
@@ -456,10 +322,6 @@ impl App {
         }
         let bg = self.surfs[i].bg.clone().unwrap();
 
-        let (base, rx, ry, animating) = compose(&bg, &mut self.scene, &self.ui, scale, now);
-        let (rw, rh) = (base.width(), base.height());
-        let fade_anim = now.duration_since(self.ui.started).as_secs_f32() < 0.35;
-
         let s = &mut self.surfs[i];
         let pool = s.pool.get_or_insert_with(|| {
             SlotPool::new((pw * ph * 4) as usize * 2, &self.shm).expect("shm pool")
@@ -471,21 +333,19 @@ impl App {
             tracing::warn!("shm buffer allocation failed");
             return;
         };
-        canvas[..bg.bgra.len()].copy_from_slice(&bg.bgra);
-        for row in 0..rh as usize {
-            let dst = ((ry as usize + row) * pw as usize + rx as usize) * 4;
-            let src = row * rw as usize * 4;
-            let out = &mut canvas[dst..dst + rw as usize * 4];
-            out.copy_from_slice(&base.data()[src..src + rw as usize * 4]);
-            for px in out.as_chunks_mut::<4>().0 {
-                px.swap(0, 2);
-                px[3] = 255;
-            }
-        }
+
+        let animating =
+            match render_frame_xrgb(&bg, &mut self.scene, self.input.ui(), scale, now, canvas) {
+                Ok(anim) => anim,
+                Err(e) => {
+                    tracing::warn!("frame render failed: {e}");
+                    return;
+                }
+            };
 
         s.wl.set_buffer_scale(s.scale);
         s.wl.damage_buffer(0, 0, pw as i32, ph as i32);
-        if animating || fade_anim {
+        if animating {
             s.wl.frame(&self.qh, s.wl.clone());
             s.frame_pending = true;
         }
@@ -499,54 +359,35 @@ impl App {
     // ---------------------------------------------------------------- input
 
     fn handle_key(&mut self, ev: KeyEvent) {
-        if self.ui.phase == Phase::Checking || self.ui.phase == Phase::Success {
+        if self.input.is_locked_for_input() {
             return;
         }
-        let ctrl = false;
-        let _ = ctrl;
         match ev.keysym {
             Keysym::Return | Keysym::KP_Enter => self.submit(),
             Keysym::BackSpace => {
-                if self.password.pop().is_some() {
-                    self.after_edit();
+                if self.input.backspace() {
+                    self.redraw_all();
                 }
             }
             Keysym::Escape => {
-                if !self.password.is_empty() {
-                    self.password.clear();
-                    self.after_edit();
+                if self.input.clear() {
+                    self.redraw_all();
                 }
             }
             _ => {
                 if let Some(text) = ev.utf8 {
-                    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
-                    if !clean.is_empty() {
-                        self.password.push_str(&clean);
-                        self.ui.last_key = Instant::now();
-                        self.after_edit();
+                    if self.input.push_text(&text, Instant::now()) {
+                        self.redraw_all();
                     }
                 }
             }
         }
     }
 
-    fn after_edit(&mut self) {
-        self.ui.len = self.password.chars().count();
-        if self.ui.phase == Phase::Failed {
-            self.ui.phase = Phase::Idle;
-        }
-        self.ui.message = None;
-        self.redraw_all();
-    }
-
     fn submit(&mut self) {
-        if self.password.is_empty() {
+        let Some(pw) = self.input.begin_submit(Instant::now()) else {
             return;
-        }
-        self.ui.phase = Phase::Checking;
-        self.ui.phase_since = Instant::now();
-        self.ui.message = None;
-        let pw = std::mem::take(&mut self.password);
+        };
         auth::spawn(
             self.backend.clone(),
             self.user.clone(),
@@ -560,8 +401,7 @@ impl App {
         let now = Instant::now();
         match r {
             AuthResult::Ok => {
-                self.ui.phase = Phase::Success;
-                self.ui.phase_since = now;
+                self.input.finish_success(now);
                 self.redraw_all();
                 self.unlock_and_exit();
             }
@@ -569,15 +409,7 @@ impl App {
                 if let AuthResult::Error(e) = &r {
                     tracing::error!("PAM error: {e}");
                 }
-                self.ui.attempts += 1;
-                self.ui.phase = Phase::Failed;
-                self.ui.phase_since = now;
-                self.ui.len = 0;
-                self.ui.message = Some(if self.ui.attempts > 1 {
-                    format!("Wrong password · {} attempts", self.ui.attempts)
-                } else {
-                    "Wrong password".to_owned()
-                });
+                self.input.finish_failure(None, now);
                 self.redraw_all();
             }
         }
@@ -822,8 +654,7 @@ impl KeyboardHandler for App {
         _: RawModifiers,
         _: u32,
     ) {
-        if self.ui.caps != m.caps_lock {
-            self.ui.caps = m.caps_lock;
+        if self.input.set_caps(m.caps_lock) {
             self.redraw_all();
         }
     }
@@ -851,7 +682,3 @@ delegate_session_lock!(App);
 delegate_xdg_shell!(App);
 delegate_xdg_window!(App);
 delegate_registry!(App);
-
-// `Proxy` is used for `.id()`-style comparisons in some sctk versions.
-#[allow(unused)]
-fn _assert_proxy<T: Proxy>() {}

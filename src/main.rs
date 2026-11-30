@@ -2,11 +2,10 @@
 
 mod app;
 mod auth;
-mod background;
-mod scene;
-mod theme;
 
+use anyhow::Result;
 use clap::Parser;
+use conchy_lock_ui::{parse_size, render_png, PreviewOptions, PreviewState};
 
 #[derive(Parser)]
 #[command(version, about = "Conchy OS screen locker")]
@@ -24,7 +23,7 @@ struct Cli {
     #[arg(long, value_name = "FILE")]
     png: Option<std::path::PathBuf>,
 
-    /// With --png: idle | typing | checking | failed | caps
+    /// With --png: idle | typing | checking | failed | caps | success
     #[arg(long, default_value = "idle")]
     state: String,
 
@@ -37,18 +36,29 @@ struct Cli {
     scale: u32,
 }
 
+fn run_png(cli: &Cli, out: &std::path::Path) -> Result<()> {
+    let (width, height) = parse_size(&cli.size)?;
+    let state: PreviewState = cli.state.parse()?;
+    render_png(
+        out,
+        &PreviewOptions {
+            width,
+            height,
+            scale: cli.scale,
+            wallpaper: cli.wallpaper.clone(),
+            state,
+            ..Default::default()
+        },
+    )
+}
+
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
     let cli = Cli::parse();
     if let Some(out) = &cli.png {
-        let (w, h) = cli
-            .size
-            .split_once('x')
-            .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
-            .unwrap_or((1440, 900));
-        if let Err(e) = app::render_png(out, w, h, cli.scale, cli.wallpaper.clone(), &cli.state) {
+        if let Err(e) = run_png(&cli, out) {
             eprintln!("conchy-lock: {e}");
             std::process::exit(1);
         }
@@ -60,5 +70,35 @@ fn main() {
     }) {
         eprintln!("conchy-lock: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_parses_png_preview_flags() {
+        let cli = Cli::try_parse_from([
+            "conchy-lock",
+            "--png",
+            "/tmp/out.png",
+            "--state",
+            "failed",
+            "--size",
+            "1280x720",
+            "--scale",
+            "1",
+        ])
+        .unwrap();
+        assert_eq!(cli.png, Some(std::path::PathBuf::from("/tmp/out.png")));
+        assert_eq!(cli.state, "failed");
+        assert_eq!(cli.size, "1280x720");
+        assert_eq!(cli.scale, 1);
+        assert_eq!(parse_size(&cli.size).unwrap(), (1280, 720));
+        assert_eq!(
+            cli.state.parse::<PreviewState>().unwrap(),
+            PreviewState::Failed
+        );
     }
 }

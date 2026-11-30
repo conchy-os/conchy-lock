@@ -1,46 +1,21 @@
 //! Everything drawn on top of the wallpaper: clock, date, avatar, greeting,
-//! password pill. Pure drawing + animation math; no Wayland in here.
+//! password pill, status chip, and optional greeter metadata badges.
 //!
-//! Layout is expressed in logical px relative to the screen centre, multiplied
-//! by `scale` at draw time. The scene only repaints a centred region, see
-//! [`REGION_W`] / [`REGION_H`].
+//! Pure drawing + animation math; no Wayland in here. Layout geometry comes
+//! from [`crate::layout::Layout`].
 
-use std::{collections::HashMap, f32::consts::PI, rc::Rc, time::Instant};
+use std::{collections::HashMap, f32::consts::PI, path::Path, rc::Rc, time::Instant};
 
 use cosmic_text::{
     Attrs, Buffer, Color as CtColor, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
 };
-use tiny_skia::{
-    FillRule, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, StrokeDash, Transform,
+use tiny_skia::{FillRule, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform};
+
+use crate::{
+    input::{Phase, UiState},
+    layout::Layout,
+    theme::{Palette, Rgb},
 };
-
-use crate::theme::{Palette, Rgb};
-
-/// Logical size of the repainted region, centred on the screen.
-pub const REGION_W: f32 = 640.0;
-pub const REGION_H: f32 = 560.0;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Phase {
-    Idle,
-    Checking,
-    Failed,
-    Success,
-}
-
-#[derive(Clone)]
-pub struct UiState {
-    pub time: String,
-    pub date: String,
-    pub len: usize,
-    pub phase: Phase,
-    pub caps: bool,
-    pub attempts: u32,
-    pub message: Option<String>,
-    pub started: Instant,
-    pub phase_since: Instant,
-    pub last_key: Instant,
-}
 
 // ---------------------------------------------------------------- text ----
 
@@ -173,29 +148,81 @@ fn paint(color: tiny_skia::Color) -> Paint<'static> {
 
 // ----------------------------------------------------------------- scene ---
 
+/// Options for configuring [`Scene`] content and identity.
+#[derive(Clone)]
+pub struct SceneOptions {
+    pub user: String,
+    pub greeting_prefix: String,
+    pub placeholder: String,
+    pub avatar: Option<Pixmap>,
+}
+
+impl SceneOptions {
+    /// Default options for `conchy-lock` (`"Welcome back, "`, `"Enter password"`, `~/.face`).
+    pub fn lock(user: impl Into<String>) -> Self {
+        Self {
+            user: user.into(),
+            greeting_prefix: "Welcome back, ".to_owned(),
+            placeholder: "Enter password".to_owned(),
+            avatar: load_avatar_from_home(),
+        }
+    }
+
+    /// Options for greeter usage where the avatar is supplied explicitly by the caller.
+    pub fn greeter(user: impl Into<String>, avatar: Option<Pixmap>) -> Self {
+        Self {
+            user: user.into(),
+            greeting_prefix: "Welcome back, ".to_owned(),
+            placeholder: "Enter password".to_owned(),
+            avatar,
+        }
+    }
+}
+
+/// Renders the lock/greeter foreground layer (clock, date, avatar, greeting, password pill, status).
 pub struct Scene {
     text: Text,
     pal: Palette,
     user: String,
+    greeting_prefix: String,
+    placeholder: String,
     avatar: Option<Pixmap>,
 }
 
 impl Scene {
-    pub fn new(pal: Palette, user: String) -> Self {
+    /// Creates a scene using default `conchy-lock` labels and `~/.face` avatar.
+    pub fn new(pal: Palette, user: impl Into<String>) -> Self {
+        Self::with_options(pal, SceneOptions::lock(user))
+    }
+
+    /// Creates a scene from explicit [`SceneOptions`].
+    pub fn with_options(pal: Palette, opts: SceneOptions) -> Self {
         Self {
             text: Text::new(),
             pal,
-            user,
-            avatar: load_avatar(),
+            user: opts.user,
+            greeting_prefix: opts.greeting_prefix,
+            placeholder: opts.placeholder,
+            avatar: opts.avatar,
         }
+    }
+
+    /// Switches the displayed user and avatar without recreating font caches (useful in `conchy-greet`).
+    pub fn set_user(&mut self, user: impl Into<String>, avatar: Option<Pixmap>) {
+        self.user = user.into();
+        self.avatar = avatar;
+    }
+
+    /// Replaces the active color palette.
+    pub fn set_palette(&mut self, pal: Palette) {
+        self.pal = pal;
     }
 
     /// Draws into `layer` (transparent, sized to the region). Returns `true`
     /// while something is still animating and another frame is needed.
     pub fn draw(&mut self, layer: &mut Pixmap, st: &UiState, scale: f32, now: Instant) -> bool {
         let s = scale;
-        let cx = layer.width() as f32 / 2.0;
-        let cy = layer.height() as f32 / 2.0;
+        let layout = Layout::compute(layer.width() as f32, layer.height() as f32, s);
         let pal = self.pal.clone();
         let mut animating = false;
 
@@ -203,17 +230,38 @@ impl Scene {
 
         // ---- clock
         let clock = self.text.get(&st.time, 124.0 * s, 800, pal.text);
-        self.blit_center(layer, &clock, cx, cy - 172.0 * s, 1.0);
+        self.blit_center(
+            layer,
+            &clock,
+            layout.clock_center.x,
+            layout.clock_center.y,
+            1.0,
+        );
 
         // ---- date
         let date = self.text.get(&st.date, 21.0 * s, 500, pal.subtext);
-        self.blit_center(layer, &date, cx, cy - 92.0 * s, 0.85);
+        self.blit_center(
+            layer,
+            &date,
+            layout.date_center.x,
+            layout.date_center.y,
+            0.85,
+        );
 
         // ---- avatar
-        self.draw_avatar(layer, cx, cy - 12.0 * s, 31.0 * s, &pal, s);
+        self.draw_avatar(
+            layer,
+            layout.avatar_center.x,
+            layout.avatar_center.y,
+            layout.avatar_radius,
+            &pal,
+            s,
+        );
 
-        // ---- greeting: "Welcome back, <user>"
-        let g1 = self.text.get("Welcome back, ", 17.0 * s, 400, pal.subtext);
+        // ---- greeting: "<prefix><user>"
+        let g1 = self
+            .text
+            .get(&self.greeting_prefix.clone(), 17.0 * s, 400, pal.subtext);
         let g2 = self.text.get(
             &self.user.clone(),
             17.0 * s,
@@ -221,15 +269,15 @@ impl Scene {
             pal.accent.lerp(Rgb(255, 255, 255), 0.45),
         );
         let total = (g1.width() + g2.width()) as f32 - 8.0 * s;
-        let gy = cy + 46.0 * s;
-        let gx = cx - total / 2.0;
+        let gy = layout.greeting_y;
+        let gx = layout.center.x - total / 2.0;
         self.blit_left_mid(layer, &g1, gx, gy, 0.9);
         self.blit_left_mid(layer, &g2, gx + g1.width() as f32 - 8.0 * s, gy, 1.0);
 
         // ---- password pill
-        let (pw, ph) = (344.0 * s, 56.0 * s);
-        let mut px = cx - pw / 2.0;
-        let py = cy + 80.0 * s;
+        let (pw, ph) = (layout.pill.w, layout.pill.h);
+        let mut px = layout.pill.x;
+        let py = layout.pill.y;
 
         // shake on failure: 3 damped oscillations over 0.5s
         if st.phase == Phase::Failed && since_phase < 0.5 {
@@ -315,7 +363,9 @@ impl Scene {
         // placeholder / dots
         let mid_y = py + ph / 2.0;
         if st.len == 0 && st.phase != Phase::Checking {
-            let ph_txt = self.text.get("Enter password", 16.0 * s, 400, pal.subtext);
+            let ph_txt = self
+                .text
+                .get(&self.placeholder.clone(), 16.0 * s, 400, pal.subtext);
             self.blit_center(layer, &ph_txt, px + pw / 2.0, mid_y, 0.6);
         } else {
             let spacing = 19.0 * s;
@@ -349,11 +399,14 @@ impl Scene {
             }
         }
 
-        // spinner while PAM thinks
+        // spinner while auth is checking
         if st.phase == Phase::Checking {
             animating = true;
             let t = now.duration_since(st.phase_since).as_secs_f32();
-            let (sx, sr) = (px + pw - 30.0 * s, 9.0 * s);
+            let (sx, sr) = (
+                px + pw - (layout.pill.x + layout.pill.w - layout.spinner_center.x),
+                layout.spinner_radius,
+            );
             let start = t * 2.0 * PI * 1.3;
             let mut pb = PathBuilder::new();
             for i in 0..=24 {
@@ -366,7 +419,7 @@ impl Scene {
                 }
             }
             if let Some(path) = pb.finish() {
-                let st = Stroke {
+                let stroke = Stroke {
                     width: 2.4 * s,
                     line_cap: LineCap::Round,
                     ..Default::default()
@@ -374,13 +427,12 @@ impl Scene {
                 layer.stroke_path(
                     &path,
                     &paint(pal.accent.skia(1.0)),
-                    &st,
+                    &stroke,
                     Transform::identity(),
                     None,
                 );
             }
         }
-        let _ = StrokeDash::new; // keep import used if dashes are added later
 
         // ---- status line under the pill
         let (msg, color) = if let Some(m) = &st.message {
@@ -403,7 +455,10 @@ impl Scene {
                 let color = color.lerp(Rgb(255, 255, 255), 0.35);
                 let t = self.text.get(m, 14.5 * s, 600, color);
                 let (cw, ch) = (t.width() as f32 + 8.0 * s, 30.0 * s);
-                let (chip_x, chip_y) = (cx - cw / 2.0, py + ph + 28.0 * s - ch / 2.0);
+                let (chip_x, chip_y) = (
+                    layout.status_center.x - cw / 2.0,
+                    layout.status_center.y - ch / 2.0,
+                );
                 let chip = round_rect(chip_x, chip_y, cw, ch, ch / 2.0);
                 layer.fill_path(
                     &chip,
@@ -412,11 +467,62 @@ impl Scene {
                     Transform::identity(),
                     None,
                 );
-                self.blit_center(layer, &t, cx, py + ph + 28.0 * s, alpha);
+                self.blit_center(
+                    layer,
+                    &t,
+                    layout.status_center.x,
+                    layout.status_center.y,
+                    alpha,
+                );
             }
         }
 
+        // ---- optional greeter chips (session + keyboard layout)
+        self.draw_greeter_meta(layer, &layout, st, &pal);
+
         animating
+    }
+
+    fn draw_greeter_meta(
+        &mut self,
+        layer: &mut Pixmap,
+        layout: &Layout,
+        st: &UiState,
+        pal: &Palette,
+    ) {
+        let s = layout.scale;
+        let mut items: Vec<Rc<Pixmap>> = Vec::new();
+        if let Some(session) = st.session.as_deref().filter(|v| !v.is_empty()) {
+            items.push(self.text.get(session, 13.0 * s, 500, pal.subtext));
+        }
+        if let Some(kb) = st.keyboard_layout.as_deref().filter(|v| !v.is_empty()) {
+            let color = pal.accent.lerp(Rgb(255, 255, 255), 0.35);
+            items.push(self.text.get(kb, 13.0 * s, 600, color));
+        }
+        if items.is_empty() {
+            return;
+        }
+
+        let gap = 8.0 * s;
+        let ch = 26.0 * s;
+        let chip_widths: Vec<f32> = items.iter().map(|t| t.width() as f32 + 8.0 * s).collect();
+        let total_w: f32 =
+            chip_widths.iter().sum::<f32>() + gap * (items.len().saturating_sub(1) as f32);
+        let mut x = layout.meta_center.x - total_w / 2.0;
+        let cy = layout.meta_center.y;
+
+        for (pm, cw) in items.iter().zip(chip_widths) {
+            let chip = round_rect(x, cy - ch / 2.0, cw, ch, ch / 2.0);
+            layer.fill_path(
+                &chip,
+                &paint(pal.base.lerp(Rgb(0, 0, 0), 0.35).skia(0.5)),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+            self.blit_center(layer, pm, x + cw / 2.0, cy, 0.92);
+            x += cw + gap;
+        }
     }
 
     fn blit_center(&self, layer: &mut Pixmap, pm: &Pixmap, cx: f32, cy: f32, opacity: f32) {
@@ -496,8 +602,7 @@ impl Scene {
                 .next()
                 .map(|c| c.to_uppercase().to_string())
                 .unwrap_or_default();
-            let t = self.text.get(&initial, 28.0 * s, 700, pal.text);
-            let pm = t;
+            let pm = self.text.get(&initial, 28.0 * s, 700, pal.text);
             self.blit_center(layer, &pm, cx, cy, 1.0);
         }
         layer.stroke_path(
@@ -527,12 +632,15 @@ fn scale_square(src: &Pixmap, size: u32) -> Pixmap {
     out
 }
 
-/// `~/.face` (the classic avatar location), cropped to a square.
-fn load_avatar() -> Option<Pixmap> {
+/// Loads `~/.face` (the classic avatar location), cropped to a square.
+pub fn load_avatar_from_home() -> Option<Pixmap> {
     let home = std::env::var_os("HOME")?;
-    let img = image::open(std::path::Path::new(&home).join(".face"))
-        .ok()?
-        .to_rgba8();
+    load_avatar_from_path(&Path::new(&home).join(".face"))
+}
+
+/// Loads an avatar image from `path`, centre-cropped to a square premultiplied [`Pixmap`].
+pub fn load_avatar_from_path(path: &Path) -> Option<Pixmap> {
+    let img = image::open(path).ok()?.to_rgba8();
     let side = img.width().min(img.height());
     let sq = image::imageops::crop_imm(
         &img,
@@ -561,7 +669,7 @@ fn load_avatar() -> Option<Pixmap> {
     Some(pm)
 }
 
-#[allow(dead_code)]
+/// Computes the initial fade-in opacity (`0.0..=1.0`) over 0.35s from `st.started`.
 pub fn fade_in(st: &UiState, now: Instant) -> f32 {
     ease_out_cubic(now.duration_since(st.started).as_secs_f32() / 0.35)
 }
