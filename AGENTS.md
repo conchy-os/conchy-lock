@@ -9,7 +9,7 @@
 - **One utility = one task**: `conchy-lock` does screen locking and unlock authentication only. Do not add unrelated shell, bar, launcher, idle-daemon, or session-management responsibilities.
 - **Target platforms**: **Void Linux (`glibc` / `runit` / `xbps`) first**, **Arch Linux second**. Never add systemd-only dependencies or assumptions.
 - **Git workflow**: Single long-lived branch `main`. Use short-lived PR branches for changes and delete them after merge. Do not run `git commit` or `git push` unless explicitly instructed.
-- **Roadmap workflow**: Project-wide progress and Phase tasks are tracked in the `conchy-os` repository (`conchy-os/ROADMAP.md` and `conchy-os/roadmap.json`). Do not invent out-of-band tracking files inside this repository.
+- **Roadmap workflow**: Project-wide progress and Phase tasks are tracked in the `conchy-os` repository (`conchy-os/ROADMAP.md` and `conchy-os/roadmap.json`); follow [`../conchy-os/.agents/skills/conchy-dev/SKILL.md`](../conchy-os/.agents/skills/conchy-dev/SKILL.md). Do not invent out-of-band tracking files inside this repository.
 - **Mandatory verification gates**: Every Rust change must pass all three checks cleanly before finishing:
   ```sh
   cargo fmt --all -- --check
