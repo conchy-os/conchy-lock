@@ -2,14 +2,16 @@
 //! keyboard input, SHM buffers and the frame loop.
 
 use std::{
+    io::Write,
+    os::unix::io::{FromRawFd, RawFd},
     rc::Rc,
     time::{Duration, Instant},
 };
 
 use anyhow::{anyhow, Result};
 use conchy_lock_ui::{
-    background, clock_strings, render_frame_xrgb, Background, LockConfig, Palette, PasswordInput,
-    RgbaImage, Scene,
+    background, clock_strings, render_error_xrgb, render_frame_xrgb, Background, LockConfig,
+    Palette, PasswordInput, RgbaImage, Scene,
 };
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -54,6 +56,8 @@ use crate::auth::{self, AuthResult, Backend};
 pub struct Options {
     pub demo: bool,
     pub wallpaper: Option<std::path::PathBuf>,
+    pub ready_fd: Option<std::os::unix::io::RawFd>,
+    pub error_dialog: Option<(String, String)>,
 }
 
 enum Kind {
@@ -102,6 +106,8 @@ pub struct App {
     auth_tx: channel::Sender<AuthResult>,
 
     locked: bool,
+    ready_fd: Option<std::os::unix::io::RawFd>,
+    error_dialog: Option<(String, String)>,
     exit: bool,
     exit_error: Option<String>,
 }
@@ -165,13 +171,15 @@ pub fn run(opts: Options) -> Result<()> {
         wallpaper,
         input: PasswordInput::new(time, date, now),
         user,
-        backend: if opts.demo {
+        backend: if opts.demo || opts.error_dialog.is_some() {
             Backend::Demo
         } else {
             Backend::pam()
         },
         auth_tx,
         locked: false,
+        ready_fd: opts.ready_fd,
+        error_dialog: opts.error_dialog.clone(),
         exit: false,
         exit_error: None,
     };
@@ -180,7 +188,10 @@ pub fn run(opts: Options) -> Result<()> {
     event_loop.dispatch(Duration::from_millis(50), &mut app)?;
     event_loop.dispatch(Duration::from_millis(50), &mut app)?;
 
-    if opts.demo {
+    if let Some((title, _)) = opts.error_dialog {
+        app.xdg = Some(XdgShell::bind(&globals, &qh).map_err(|e| anyhow!("xdg_shell: {e}"))?);
+        app.create_error_window(&title);
+    } else if opts.demo {
         app.xdg = Some(XdgShell::bind(&globals, &qh).map_err(|e| anyhow!("xdg_shell: {e}"))?);
         app.create_demo_window();
     } else {
@@ -198,9 +209,12 @@ pub fn run(opts: Options) -> Result<()> {
         }
     }
 
+    app.draw_dirty();
     while !app.exit {
         event_loop.dispatch(None, &mut app)?;
+        app.draw_dirty();
     }
+    conn.flush().ok();
 
     match app.exit_error {
         Some(e) => Err(anyhow!(e)),
@@ -238,7 +252,29 @@ impl App {
             pool: None,
             bg: None,
             frame_pending: false,
-            dirty: true,
+            dirty: false,
+        });
+    }
+
+    fn create_error_window(&mut self, title: &str) {
+        let Some(xdg) = &self.xdg else { return };
+        let wl = self.compositor.create_surface(&self.qh);
+        let window = xdg.create_window(wl.clone(), WindowDecorations::ServerDefault, &self.qh);
+        window.set_title(title);
+        window.set_app_id("org.conchy.error-dialog");
+        window.set_min_size(Some((560, 280)));
+        window.set_max_size(Some((760, 480)));
+        window.commit();
+        self.surfs.push(Surf {
+            wl,
+            _kind: Kind::Window(window),
+            output: None,
+            size: (0, 0),
+            scale: 1,
+            pool: None,
+            bg: None,
+            frame_pending: false,
+            dirty: false,
         });
     }
 
@@ -259,7 +295,7 @@ impl App {
             pool: None,
             bg: None,
             frame_pending: false,
-            dirty: true,
+            dirty: false,
         });
     }
 
@@ -280,16 +316,23 @@ impl App {
         }
     }
 
-    /// Draw now unless a frame callback is outstanding (then it will draw).
+    /// Queue a redraw for surface `i`; actual drawing runs after `dispatch`
+    /// returns so SCTK finishes emitting `xdg_surface.ack_configure` first.
     fn request_draw(&mut self, i: usize) {
-        let s = &mut self.surfs[i];
-        if s.size.0 == 0 {
-            return;
+        self.surfs[i].dirty = true;
+    }
+
+    fn draw_dirty(&mut self) {
+        let mut drew = false;
+        for i in 0..self.surfs.len() {
+            let s = &self.surfs[i];
+            if s.dirty && s.size.0 > 0 && !s.frame_pending {
+                self.draw(i);
+                drew = true;
+            }
         }
-        if s.frame_pending {
-            s.dirty = true;
-        } else {
-            self.draw(i);
+        if drew {
+            let _ = self.conn.flush();
         }
     }
 
@@ -301,6 +344,32 @@ impl App {
         };
         let (pw, ph) = (lw * scale, lh * scale);
         if pw == 0 || ph == 0 {
+            return;
+        }
+
+        if let Some((ref title, ref message)) = self.error_dialog {
+            let s = &mut self.surfs[i];
+            let pool = s.pool.get_or_insert_with(|| {
+                SlotPool::new((pw * ph * 4) as usize * 2, &self.shm).expect("shm pool")
+            });
+            let stride = pw as i32 * 4;
+            let Ok((buffer, canvas)) =
+                pool.create_buffer(pw as i32, ph as i32, stride, wl_shm::Format::Xrgb8888)
+            else {
+                tracing::warn!("shm buffer allocation failed");
+                return;
+            };
+            if let Err(e) = render_error_xrgb(canvas, pw, ph, scale, title, message, &self.pal) {
+                tracing::warn!("error dialog render failed: {e}");
+                return;
+            }
+            s.wl.set_buffer_scale(s.scale);
+            s.wl.damage_buffer(0, 0, pw as i32, ph as i32);
+            s.dirty = false;
+            if buffer.attach_to(&s.wl).is_err() {
+                tracing::warn!("attach failed");
+            }
+            s.wl.commit();
             return;
         }
 
@@ -359,6 +428,15 @@ impl App {
     // ---------------------------------------------------------------- input
 
     fn handle_key(&mut self, ev: KeyEvent) {
+        if self.error_dialog.is_some() {
+            if matches!(
+                ev.keysym,
+                Keysym::Return | Keysym::KP_Enter | Keysym::Escape | Keysym::q | Keysym::Q
+            ) {
+                self.exit = true;
+            }
+            return;
+        }
         if self.input.is_locked_for_input() {
             return;
         }
@@ -459,9 +537,7 @@ impl CompositorHandler for App {
     ) {
         if let Some(i) = self.idx(surface) {
             self.surfs[i].frame_pending = false;
-            // Either something changed while waiting, or the scene is animating
-            // (draw() re-arms the callback while it still is).
-            self.draw(i);
+            self.surfs[i].dirty = true;
         }
     }
     fn surface_enter(
@@ -505,6 +581,7 @@ impl SessionLockHandler for App {
     fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
         tracing::info!("session locked");
         self.locked = true;
+        send_ready_signal(&mut self.ready_fd);
     }
     fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
         self.exit_error = Some(if self.locked {
@@ -543,8 +620,13 @@ impl WindowHandler for App {
         configure: WindowConfigure,
         _: u32,
     ) {
-        let w = configure.new_size.0.map_or(1280, |v| v.get());
-        let h = configure.new_size.1.map_or(800, |v| v.get());
+        let (def_w, def_h) = if self.error_dialog.is_some() {
+            (640, 360)
+        } else {
+            (1280, 800)
+        };
+        let w = configure.new_size.0.map_or(def_w, |v| v.get());
+        let h = configure.new_size.1.map_or(def_h, |v| v.get());
         if let Some(i) = self.idx(window.wl_surface()) {
             self.surfs[i].size = (w, h);
             self.surfs[i].bg = None;
@@ -682,3 +764,37 @@ delegate_session_lock!(App);
 delegate_xdg_shell!(App);
 delegate_xdg_window!(App);
 delegate_registry!(App);
+
+fn send_ready_signal(ready_fd: &mut Option<RawFd>) {
+    let Some(fd) = ready_fd.take() else {
+        return;
+    };
+    if fd < 0 {
+        tracing::warn!("ignoring invalid ready fd {fd}");
+        return;
+    }
+    // SAFETY: `--ready-fd` / `CONCHY_LOCK_READY_FD` transfers ownership of an
+    // inherited writable pipe or socket fd used solely to emit `READY=1\n`.
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let _ = file.write_all(b"READY=1\n");
+    let _ = file.flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::os::unix::io::IntoRawFd;
+
+    #[test]
+    fn send_ready_signal_writes_ready_and_closes_fd() {
+        let (mut reader, writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut fd = Some(writer.into_raw_fd());
+        send_ready_signal(&mut fd);
+        assert!(fd.is_none());
+
+        let mut buf = String::new();
+        reader.read_to_string(&mut buf).unwrap();
+        assert_eq!(buf, "READY=1\n");
+    }
+}

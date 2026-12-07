@@ -75,6 +75,14 @@ impl Default for Palette {
     }
 }
 
+/// Returns the factory defaults directory (`$CONCHY_DEFAULTS_DIR` or `/usr/share/conchy/defaults`).
+pub fn defaults_dir() -> PathBuf {
+    std::env::var_os("CONCHY_DEFAULTS_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/usr/share/conchy/defaults"))
+}
+
 /// Returns the Conchy OS configuration directory (`$XDG_CONFIG_HOME/conchy` or `~/.config/conchy`).
 pub fn conchy_config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
@@ -95,9 +103,25 @@ pub fn expand_tilde(path: &str) -> PathBuf {
 }
 
 impl Palette {
-    /// Loads `theme.kdl` from [`conchy_config_dir()`], falling back to Nord.
+    /// Loads `theme.kdl` from factory defaults (`/usr/share/conchy/defaults/theme.kdl`),
+    /// layered with the user file (`~/.config/conchy/theme.kdl`), falling back to Nord.
     pub fn load() -> Self {
-        Self::load_from_dir(&conchy_config_dir())
+        Self::load_layered(
+            &defaults_dir().join("theme.kdl"),
+            &conchy_config_dir().join("theme.kdl"),
+        )
+    }
+
+    /// Loads factory defaults first and applies user overrides on top.
+    pub fn load_layered(defaults_path: &Path, user_path: &Path) -> Self {
+        let mut pal = Self::default();
+        if let Ok(src) = std::fs::read_to_string(defaults_path) {
+            Self::parse_kdl(&src, &mut pal);
+        }
+        if let Ok(src) = std::fs::read_to_string(user_path) {
+            Self::parse_kdl(&src, &mut pal);
+        }
+        pal
     }
 
     /// Loads `theme.kdl` from an explicit Conchy config directory, falling back to Nord.
@@ -177,9 +201,25 @@ impl Default for LockConfig {
 }
 
 impl LockConfig {
-    /// Loads `lock.kdl` from [`conchy_config_dir()`], falling back to defaults.
+    /// Loads `lock.kdl` from factory defaults (`/usr/share/conchy/defaults/lock.kdl`),
+    /// layered with the user file (`~/.config/conchy/lock.kdl`).
     pub fn load() -> Self {
-        Self::load_from_dir(&conchy_config_dir())
+        Self::load_layered(
+            &defaults_dir().join("lock.kdl"),
+            &conchy_config_dir().join("lock.kdl"),
+        )
+    }
+
+    /// Loads factory defaults first and applies user overrides on top.
+    pub fn load_layered(defaults_path: &Path, user_path: &Path) -> Self {
+        let mut cfg = Self::default();
+        if let Ok(src) = std::fs::read_to_string(defaults_path) {
+            Self::parse_kdl(&src, &mut cfg);
+        }
+        if let Ok(src) = std::fs::read_to_string(user_path) {
+            Self::parse_kdl(&src, &mut cfg);
+        }
+        cfg
     }
 
     /// Loads `lock.kdl` from an explicit Conchy config directory, falling back to defaults.
@@ -270,5 +310,34 @@ mod tests {
         assert_eq!(cfg.wallpaper, Some(PathBuf::from("/tmp/wall.png")));
         assert_eq!(cfg.blur, 32.0);
         assert_eq!(cfg.dim, 1.0);
+    }
+
+    #[test]
+    fn layered_defaults_merge_user_overrides_for_palette_and_lock() {
+        let dir = std::env::temp_dir().join(format!("conchy-lock-layered-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let def_theme = dir.join("defaults-theme.kdl");
+        let usr_theme = dir.join("user-theme.kdl");
+        std::fs::write(
+            &def_theme,
+            "base16 {\n    base00 \"#101010\"\n    base0e \"#aabbcc\"\n}\n",
+        )
+        .unwrap();
+        std::fs::write(&usr_theme, "base16 {\n    base0e \"#ff00aa\"\n}\n").unwrap();
+
+        let pal = Palette::load_layered(&def_theme, &usr_theme);
+        assert_eq!(pal.base, Rgb(0x10, 0x10, 0x10));
+        assert_eq!(pal.accent, Rgb(0xff, 0x00, 0xaa));
+
+        let def_lock = dir.join("defaults-lock.kdl");
+        let usr_lock = dir.join("user-lock.kdl");
+        std::fs::write(&def_lock, "blur 18\ndim 0.25\n").unwrap();
+        std::fs::write(&usr_lock, "dim 0.5\n").unwrap();
+
+        let cfg = LockConfig::load_layered(&def_lock, &usr_lock);
+        assert_eq!(cfg.blur, 18.0);
+        assert_eq!(cfg.dim, 0.5);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
