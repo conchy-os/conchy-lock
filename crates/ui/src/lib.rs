@@ -16,7 +16,7 @@ pub mod theme;
 pub use background::{build as build_background, load_wallpaper, load_wallpaper_path, Background};
 pub use error_dialog::{render_error_pixmap, render_error_png, render_error_xrgb};
 pub use image::RgbaImage;
-pub use input::{PasswordInput, Phase, UiState};
+pub use input::{HintTone, PasswordInput, Phase, StatusHint, UiState};
 pub use layout::{region_rect, Layout, Point, Rect, RegionRect, REGION_H, REGION_W};
 pub use preview::{
     clock_strings, compose, parse_size, render_frame_xrgb, render_png, render_preview_pixmap,

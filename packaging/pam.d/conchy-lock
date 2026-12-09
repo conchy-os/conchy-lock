@@ -1,3 +1,5 @@
 #%PAM-1.0
-# PAM service used by conchy-lock. Mirrors `login` so lockout/faildelay policy stays consistent.
+# Password PAM service used by conchy-lock. Mirrors `login` so lockout/faildelay
+# policy stays consistent. Parallel fingerprint authentication uses the separate
+# `conchy-lock-fprint` service so password-only fallback stays clean and immediate.
 auth        include     login

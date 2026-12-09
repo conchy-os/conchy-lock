@@ -12,7 +12,7 @@ use cosmic_text::{
 use tiny_skia::{FillRule, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform};
 
 use crate::{
-    input::{Phase, UiState},
+    input::{HintTone, Phase, UiState},
     layout::Layout,
     theme::{Palette, Rgb},
 };
@@ -435,15 +435,21 @@ impl Scene {
         }
 
         // ---- status line under the pill
-        let (msg, color) = if let Some(m) = &st.message {
-            (Some(m.as_str()), pal.danger)
+        let (msg, color, subtle) = if let Some(m) = &st.message {
+            (Some(m.as_str()), pal.danger, false)
         } else if st.caps {
-            (Some("Caps Lock is on"), pal.warn)
+            (Some("Caps Lock is on"), pal.warn, false)
+        } else if let Some(h) = &st.hint {
+            let color = match h.tone {
+                HintTone::Info => pal.subtext,
+                HintTone::Warn => pal.warn,
+            };
+            (Some(h.text.as_str()), color, h.tone == HintTone::Info)
         } else {
-            (None, pal.text)
+            (None, pal.text, false)
         };
         if let Some(m) = msg {
-            let mut alpha = 1.0;
+            let mut alpha = if subtle { 0.82 } else { 1.0 };
             if st.phase == Phase::Failed && st.message.is_some() {
                 // fade the error out after 2.5s
                 alpha = (1.0 - (since_phase - 2.5)).clamp(0.0, 1.0);
@@ -452,17 +458,23 @@ impl Scene {
                 }
             }
             if alpha > 0.0 {
-                let color = color.lerp(Rgb(255, 255, 255), 0.35);
-                let t = self.text.get(m, 14.5 * s, 600, color);
+                let color = if subtle {
+                    color.lerp(Rgb(255, 255, 255), 0.15)
+                } else {
+                    color.lerp(Rgb(255, 255, 255), 0.35)
+                };
+                let weight = if subtle { 500 } else { 600 };
+                let t = self.text.get(m, 14.5 * s, weight, color);
                 let (cw, ch) = (t.width() as f32 + 8.0 * s, 30.0 * s);
                 let (chip_x, chip_y) = (
                     layout.status_center.x - cw / 2.0,
                     layout.status_center.y - ch / 2.0,
                 );
                 let chip = round_rect(chip_x, chip_y, cw, ch, ch / 2.0);
+                let bg_alpha = if subtle { 0.45 } else { 0.62 } * alpha;
                 layer.fill_path(
                     &chip,
-                    &paint(pal.base.lerp(Rgb(0, 0, 0), 0.4).skia(0.62 * alpha)),
+                    &paint(pal.base.lerp(Rgb(0, 0, 0), 0.4).skia(bg_alpha)),
                     FillRule::Winding,
                     Transform::identity(),
                     None,

@@ -11,7 +11,7 @@ use std::{
 use anyhow::{anyhow, Result};
 use conchy_lock_ui::{
     background, clock_strings, render_error_xrgb, render_frame_xrgb, Background, LockConfig,
-    Palette, PasswordInput, RgbaImage, Scene,
+    Palette, PasswordInput, RgbaImage, Scene, StatusHint,
 };
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -51,7 +51,7 @@ use smithay_client_toolkit::{
     shm::{slot::SlotPool, Shm, ShmHandler},
 };
 
-use crate::auth::{self, AuthResult, Backend};
+use crate::auth::{AuthEvent, AuthRaceCoordinator, Backend, FingerprintBackend};
 
 pub struct Options {
     pub demo: bool,
@@ -103,7 +103,8 @@ pub struct App {
     input: PasswordInput,
     user: String,
     backend: Backend,
-    auth_tx: channel::Sender<AuthResult>,
+    fingerprint_backend: FingerprintBackend,
+    auth: AuthRaceCoordinator,
 
     locked: bool,
     ready_fd: Option<std::os::unix::io::RawFd>,
@@ -132,7 +133,7 @@ pub fn run(opts: Options) -> Result<()> {
         .unwrap_or_else(|_| "user".into());
     let wallpaper = background::load_wallpaper(&cfg);
 
-    let (auth_tx, auth_rx) = channel::channel::<AuthResult>();
+    let (auth_tx, auth_rx) = channel::channel::<AuthEvent>();
     loop_handle
         .insert_source(auth_rx, |ev, _, app| {
             if let ChannelEvent::Msg(r) = ev {
@@ -140,6 +141,9 @@ pub fn run(opts: Options) -> Result<()> {
             }
         })
         .map_err(|e| anyhow!("auth channel: {e}"))?;
+    let auth = AuthRaceCoordinator::new(move |ev| {
+        let _ = auth_tx.send(ev);
+    });
 
     // Clock: wake every second, redraw only when the minute text changed.
     loop_handle
@@ -176,7 +180,12 @@ pub fn run(opts: Options) -> Result<()> {
         } else {
             Backend::pam()
         },
-        auth_tx,
+        fingerprint_backend: if opts.demo || opts.error_dialog.is_some() {
+            FingerprintBackend::Disabled
+        } else {
+            FingerprintBackend::detect()
+        },
+        auth,
         locked: false,
         ready_fd: opts.ready_fd,
         error_dialog: opts.error_dialog.clone(),
@@ -207,6 +216,7 @@ pub fn run(opts: Options) -> Result<()> {
         for o in outs {
             app.create_lock_surface(o);
         }
+        app.start_fingerprint_auth();
     }
 
     app.draw_dirty();
@@ -462,38 +472,63 @@ impl App {
         }
     }
 
+    fn start_fingerprint_auth(&mut self) {
+        if matches!(self.fingerprint_backend, FingerprintBackend::Pam { .. }) {
+            self.input
+                .set_hint(Some(StatusHint::info("Touch fingerprint sensor")));
+            self.auth
+                .spawn_fingerprint(self.fingerprint_backend.clone(), self.user.clone());
+        }
+    }
+
     fn submit(&mut self) {
         let Some(pw) = self.input.begin_submit(Instant::now()) else {
             return;
         };
-        auth::spawn(
-            self.backend.clone(),
-            self.user.clone(),
-            pw,
-            self.auth_tx.clone(),
-        );
+        self.auth
+            .spawn_password(self.backend.clone(), self.user.clone(), pw);
         self.redraw_all();
     }
 
-    fn on_auth(&mut self, r: AuthResult) {
+    fn on_auth(&mut self, ev: AuthEvent) {
         let now = Instant::now();
-        match r {
-            AuthResult::Ok => {
+        match ev {
+            AuthEvent::Unlocked(method) => {
+                tracing::info!("session unlocked via {method:?}");
+                self.input.set_hint(None);
                 self.input.finish_success(now);
                 self.redraw_all();
                 self.unlock_and_exit();
             }
-            AuthResult::Denied | AuthResult::Error(_) => {
-                if let AuthResult::Error(e) = &r {
-                    tracing::error!("PAM error: {e}");
-                }
+            AuthEvent::PasswordDenied => {
                 self.input.finish_failure(None, now);
                 self.redraw_all();
+            }
+            AuthEvent::PasswordError(e) => {
+                tracing::error!("PAM error: {e}");
+                self.input.finish_failure(None, now);
+                self.redraw_all();
+            }
+            AuthEvent::FingerprintPrompt(msg) => {
+                if self.input.set_hint(Some(StatusHint::info(msg))) {
+                    self.redraw_all();
+                }
+            }
+            AuthEvent::FingerprintNoMatch(msg) => {
+                if self.input.set_hint(Some(StatusHint::warn(msg))) {
+                    self.redraw_all();
+                }
+            }
+            AuthEvent::FingerprintUnavailable => {
+                if self.input.set_hint(None) {
+                    self.redraw_all();
+                }
             }
         }
     }
 
     fn unlock_and_exit(&mut self) {
+        self.auth.cancel_all();
         if let Some(lock) = self.session_lock.take() {
             lock.unlock();
             // Make sure the unlock request actually reaches the compositor
@@ -584,6 +619,7 @@ impl SessionLockHandler for App {
         send_ready_signal(&mut self.ready_fd);
     }
     fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        self.auth.cancel_all();
         self.exit_error = Some(if self.locked {
             "session lock was terminated by the compositor".into()
         } else {
@@ -610,6 +646,7 @@ impl SessionLockHandler for App {
 
 impl WindowHandler for App {
     fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
+        self.auth.cancel_all();
         self.exit = true;
     }
     fn configure(

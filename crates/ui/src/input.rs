@@ -17,6 +17,40 @@ pub enum Phase {
     Success,
 }
 
+/// Visual tone for a non-blocking status hint shown below the password pill.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HintTone {
+    /// Subtle informational hint (e.g. active fingerprint prompt).
+    Info,
+    /// Non-fatal warning hint (e.g. fingerprint mismatch while password remains usable).
+    Warn,
+}
+
+/// Optional status hint rendered below the password pill when no error/Caps Lock banner is shown.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct StatusHint {
+    pub text: String,
+    pub tone: HintTone,
+}
+
+impl StatusHint {
+    /// Creates a subtle informational hint.
+    pub fn info(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: HintTone::Info,
+        }
+    }
+
+    /// Creates a non-fatal warning hint.
+    pub fn warn(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: HintTone::Warn,
+        }
+    }
+}
+
 /// Snapshot of UI state rendered by [`crate::Scene`].
 #[derive(Clone, Debug)]
 pub struct UiState {
@@ -27,6 +61,8 @@ pub struct UiState {
     pub caps: bool,
     pub attempts: u32,
     pub message: Option<String>,
+    /// Optional subtle status hint (e.g. active fingerprint sensor prompt or mismatch notice).
+    pub hint: Option<StatusHint>,
     /// Optional session name chip (used by greeters such as `conchy-greet`).
     pub session: Option<String>,
     /// Optional active keyboard layout chip (used by greeters such as `conchy-greet`).
@@ -47,6 +83,7 @@ impl UiState {
             caps: false,
             attempts: 0,
             message: None,
+            hint: None,
             session: None,
             keyboard_layout: None,
             started: now,
@@ -105,6 +142,40 @@ impl PasswordInput {
         } else {
             false
         }
+    }
+
+    /// Updates the optional subtle status hint (e.g. fingerprint prompt/status),
+    /// returning `true` if it changed.
+    pub fn set_hint(&mut self, hint: Option<StatusHint>) -> bool {
+        if self.ui.hint != hint {
+            self.ui.hint = hint;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Transitions into [`Phase::Idle`] without counting a failed password attempt
+    /// (used when a passwordless/fingerprint attempt falls back to password entry).
+    pub fn cancel_checking(&mut self, now: Instant) {
+        if self.ui.phase == Phase::Checking {
+            self.ui.phase = Phase::Idle;
+            self.ui.phase_since = now;
+        }
+    }
+
+    /// Transitions into [`Phase::Checking`] for a passwordless/biometric attempt
+    /// (when the password buffer is empty).
+    ///
+    /// Returns `true` if the transition occurred.
+    pub fn begin_empty_submit(&mut self, now: Instant) -> bool {
+        if self.is_locked_for_input() || !self.password.is_empty() {
+            return false;
+        }
+        self.ui.phase = Phase::Checking;
+        self.ui.phase_since = now;
+        self.ui.message = None;
+        true
     }
 
     /// Updates the optional session badge shown by greeters, returning `true` if it changed.
@@ -258,5 +329,31 @@ mod tests {
             input.ui().message.as_deref(),
             Some("Wrong password · 2 attempts")
         );
+    }
+
+    #[test]
+    fn hint_and_empty_submit_support_fingerprint_flow() {
+        let t0 = Instant::now();
+        let mut input = PasswordInput::new("12:00".into(), "Monday, 1 June".into(), t0);
+
+        assert!(input.set_hint(Some(StatusHint::info("Touch fingerprint sensor"))));
+        assert!(!input.set_hint(Some(StatusHint::info("Touch fingerprint sensor"))));
+        assert_eq!(
+            input.ui().hint,
+            Some(StatusHint::info("Touch fingerprint sensor"))
+        );
+
+        assert!(input.begin_empty_submit(t0));
+        assert_eq!(input.ui().phase, Phase::Checking);
+        assert!(input.is_locked_for_input());
+
+        // Cancelling checking (e.g. falling back to password entry) does not increment attempts.
+        input.cancel_checking(t0);
+        assert_eq!(input.ui().phase, Phase::Idle);
+        assert_eq!(input.ui().attempts, 0);
+
+        assert!(input.set_hint(Some(StatusHint::warn("Fingerprint did not match"))));
+        assert!(input.set_hint(None));
+        assert!(input.ui().hint.is_none());
     }
 }
