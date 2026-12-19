@@ -134,6 +134,7 @@ pub enum PreviewState {
     #[default]
     Idle,
     Typing,
+    Fingerprint,
     Checking,
     Failed,
     Caps,
@@ -146,13 +147,14 @@ impl FromStr for PreviewState {
     fn from_str(s: &str) -> Result<Self> {
         match s {
             "idle" => Ok(Self::Idle),
+            "fingerprint" => Ok(Self::Fingerprint),
             "typing" => Ok(Self::Typing),
             "checking" => Ok(Self::Checking),
             "failed" => Ok(Self::Failed),
             "caps" => Ok(Self::Caps),
             "success" => Ok(Self::Success),
             _ => bail!(
-                "unknown preview state '{s}' (expected: idle, typing, checking, failed, caps, success)"
+                "unknown preview state '{s}' (expected: idle, typing, fingerprint, checking, failed, caps, success)"
             ),
         }
     }
@@ -269,6 +271,11 @@ pub fn render_preview_pixmap(opts: &PreviewOptions) -> Result<Pixmap> {
 
     match opts.state {
         PreviewState::Idle => {}
+        PreviewState::Fingerprint => {
+            ui.hint = Some(crate::input::StatusHint::info(
+                "Touch the fingerprint sensor",
+            ))
+        }
         PreviewState::Typing => ui.len = 9,
         PreviewState::Checking => {
             ui.len = 9;

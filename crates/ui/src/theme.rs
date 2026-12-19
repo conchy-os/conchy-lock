@@ -63,11 +63,11 @@ impl Default for Palette {
     /// Nord.
     fn default() -> Self {
         Self {
-            base: Rgb(0x2e, 0x34, 0x40),
+            base: Rgb(0, 0, 0),
             surface: Rgb(0x3b, 0x42, 0x52),
             text: Rgb(0xec, 0xef, 0xf4),
             subtext: Rgb(0xd8, 0xde, 0xe9),
-            accent: Rgb(0xb4, 0x8e, 0xad),
+            accent: Rgb(224, 189, 166),
             danger: Rgb(0xbf, 0x61, 0x6a),
             success: Rgb(0xa3, 0xbe, 0x8c),
             warn: Rgb(0xeb, 0xcb, 0x8b),

@@ -60,7 +60,7 @@ impl Text {
         let mut buf = Buffer::new(&mut self.fs, Metrics::new(px, line_h));
         buf.set_size(&mut self.fs, None, None);
         let attrs = Attrs::new()
-            .family(Family::Name("JetBrainsMono Nerd Font"))
+            .family(Family::Name("Noto Sans"))
             .weight(Weight(weight));
         buf.set_text(&mut self.fs, text, &attrs, Shaping::Advanced);
         buf.shape_until_scroll(&mut self.fs, false);
@@ -158,11 +158,11 @@ pub struct SceneOptions {
 }
 
 impl SceneOptions {
-    /// Default options for `conchy-lock` (`"Welcome back, "`, `"Enter password"`, `~/.face`).
+    /// Default options for `conchy-lock` (`"Enter password"`, `~/.face`).
     pub fn lock(user: impl Into<String>) -> Self {
         Self {
             user: user.into(),
-            greeting_prefix: "Welcome back, ".to_owned(),
+            greeting_prefix: String::new(),
             placeholder: "Enter password".to_owned(),
             avatar: load_avatar_from_home(),
         }
@@ -172,7 +172,7 @@ impl SceneOptions {
     pub fn greeter(user: impl Into<String>, avatar: Option<Pixmap>) -> Self {
         Self {
             user: user.into(),
-            greeting_prefix: "Welcome back, ".to_owned(),
+            greeting_prefix: String::new(),
             placeholder: "Enter password".to_owned(),
             avatar,
         }
@@ -229,7 +229,7 @@ impl Scene {
         let since_phase = now.duration_since(st.phase_since).as_secs_f32();
 
         // ---- clock
-        let clock = self.text.get(&st.time, 124.0 * s, 800, pal.text);
+        let clock = self.text.get(&st.time, 102.0 * s, 400, pal.text);
         self.blit_center(
             layer,
             &clock,
@@ -239,7 +239,7 @@ impl Scene {
         );
 
         // ---- date
-        let date = self.text.get(&st.date, 21.0 * s, 500, pal.subtext);
+        let date = self.text.get(&st.date, 17.0 * s, 400, pal.subtext);
         self.blit_center(
             layer,
             &date,
@@ -249,23 +249,65 @@ impl Scene {
         );
 
         // ---- avatar
-        self.draw_avatar(
-            layer,
-            layout.avatar_center.x,
-            layout.avatar_center.y,
-            layout.avatar_radius,
-            &pal,
-            s,
-        );
-
+        let scanning = st.len == 0
+            && st.message.is_none()
+            && st.hint.as_ref().is_some_and(|h| {
+                h.tone == HintTone::Info && h.text.to_lowercase().contains("finger")
+            });
+        if scanning {
+            let (x, y) = (layout.avatar_center.x, layout.avatar_center.y);
+            let mut ridges = PathBuilder::new();
+            for i in 0..5 {
+                let r = (5.0 + 4.5 * i as f32) * s;
+                ridges.move_to(x - r, y + (18. - i as f32 * 3.) * s);
+                ridges.cubic_to(x - r, y - r * 1.6, x + r, y - r * 1.6, x + r, y);
+                ridges.quad_to(
+                    x + r,
+                    y + 11. * s,
+                    x + r - 4. * s,
+                    y + (24. - i as f32 * 3.) * s,
+                );
+            }
+            if let Some(path) = ridges.finish() {
+                let stroke = Stroke {
+                    width: 1.6 * s,
+                    line_cap: LineCap::Round,
+                    ..Default::default()
+                };
+                layer.stroke_path(
+                    &path,
+                    &paint(pal.accent.skia(1.)),
+                    &stroke,
+                    Transform::identity(),
+                    None,
+                );
+            }
+        } else if self.avatar.is_some() {
+            self.draw_avatar(
+                layer,
+                layout.avatar_center.x,
+                layout.avatar_center.y,
+                layout.avatar_radius,
+                &pal,
+                s,
+            );
+        }
         // ---- greeting: "<prefix><user>"
-        let g1 = self
-            .text
-            .get(&self.greeting_prefix.clone(), 17.0 * s, 400, pal.subtext);
+        let greeting = if self.greeting_prefix.is_empty() {
+            match st.time.split(':').next().and_then(|v| v.parse::<u8>().ok()) {
+                Some(5..=11) => "Good morning, ",
+                Some(12..=17) => "Good afternoon, ",
+                Some(18..=22) => "Good evening, ",
+                _ => "Hello, ",
+            }
+        } else {
+            &self.greeting_prefix
+        };
+        let g1 = self.text.get(greeting, 20.0 * s, 400, pal.subtext);
         let g2 = self.text.get(
             &self.user.clone(),
-            17.0 * s,
-            700,
+            20.0 * s,
+            600,
             pal.accent.lerp(Rgb(255, 255, 255), 0.45),
         );
         let total = (g1.width() + g2.width()) as f32 - 8.0 * s;
@@ -274,6 +316,31 @@ impl Scene {
         self.blit_left_mid(layer, &g1, gx, gy, 0.9);
         self.blit_left_mid(layer, &g2, gx + g1.width() as f32 - 8.0 * s, gy, 1.0);
 
+        if scanning {
+            let msg = &st.hint.as_ref().unwrap().text;
+            let prompt = self.text.get(msg, 15.0 * s, 500, pal.text);
+            self.blit_center(
+                layer,
+                &prompt,
+                layout.center.x,
+                layout.pill.y + layout.pill.h / 2.,
+                1.,
+            );
+            let alt = if st.phase == Phase::Checking {
+                "Esc to use password"
+            } else {
+                "Or type your password"
+            };
+            let caption = self.text.get(alt, 14. * s, 400, pal.subtext);
+            self.blit_center(
+                layer,
+                &caption,
+                layout.center.x,
+                layout.status_center.y,
+                0.85,
+            );
+            return false;
+        }
         // ---- password pill
         let (pw, ph) = (layout.pill.w, layout.pill.h);
         let mut px = layout.pill.x;
@@ -306,52 +373,18 @@ impl Scene {
             0.95
         };
 
-        // soft shadow
-        for i in 0..6 {
-            let grow = i as f32 * 3.0 * s;
-            let p = round_rect(
-                px - grow,
-                py - grow + 8.0 * s,
-                pw + 2.0 * grow,
-                ph + 2.0 * grow,
-                ph / 2.0 + grow,
-            );
-            layer.fill_path(
-                &p,
-                &paint(Rgb(0, 0, 0).skia(0.045)),
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
-        }
-        let body = round_rect(px, py, pw, ph, ph / 2.0);
+        let body = round_rect(px, py, pw, ph, 8.0 * s);
         layer.fill_path(
             &body,
-            &paint(pal.base.skia(0.42)),
+            &paint(pal.base.skia(0.90)),
             FillRule::Winding,
             Transform::identity(),
             None,
         );
-        layer.fill_path(
-            &body,
-            &paint(Rgb(255, 255, 255).skia(0.07)),
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
-        // glow + ring
-        let mut stroke = Stroke {
-            width: 7.0 * s,
+        let stroke = Stroke {
+            width: 1.25 * s,
             ..Default::default()
         };
-        layer.stroke_path(
-            &body,
-            &paint(ring.skia(ring_alpha * 0.16)),
-            &stroke,
-            Transform::identity(),
-            None,
-        );
-        stroke.width = 1.8 * s;
         layer.stroke_path(
             &body,
             &paint(ring.skia(ring_alpha)),
@@ -445,6 +478,12 @@ impl Scene {
                 HintTone::Warn => pal.warn,
             };
             (Some(h.text.as_str()), color, h.tone == HintTone::Info)
+        } else if st.session.is_some() && st.phase == Phase::Idle && st.len == 0 {
+            (
+                Some("Enter without a password to try fingerprint"),
+                pal.subtext,
+                true,
+            )
         } else {
             (None, pal.text, false)
         };
@@ -489,52 +528,7 @@ impl Scene {
             }
         }
 
-        // ---- optional greeter chips (session + keyboard layout)
-        self.draw_greeter_meta(layer, &layout, st, &pal);
-
         animating
-    }
-
-    fn draw_greeter_meta(
-        &mut self,
-        layer: &mut Pixmap,
-        layout: &Layout,
-        st: &UiState,
-        pal: &Palette,
-    ) {
-        let s = layout.scale;
-        let mut items: Vec<Rc<Pixmap>> = Vec::new();
-        if let Some(session) = st.session.as_deref().filter(|v| !v.is_empty()) {
-            items.push(self.text.get(session, 13.0 * s, 500, pal.subtext));
-        }
-        if let Some(kb) = st.keyboard_layout.as_deref().filter(|v| !v.is_empty()) {
-            let color = pal.accent.lerp(Rgb(255, 255, 255), 0.35);
-            items.push(self.text.get(kb, 13.0 * s, 600, color));
-        }
-        if items.is_empty() {
-            return;
-        }
-
-        let gap = 8.0 * s;
-        let ch = 26.0 * s;
-        let chip_widths: Vec<f32> = items.iter().map(|t| t.width() as f32 + 8.0 * s).collect();
-        let total_w: f32 =
-            chip_widths.iter().sum::<f32>() + gap * (items.len().saturating_sub(1) as f32);
-        let mut x = layout.meta_center.x - total_w / 2.0;
-        let cy = layout.meta_center.y;
-
-        for (pm, cw) in items.iter().zip(chip_widths) {
-            let chip = round_rect(x, cy - ch / 2.0, cw, ch, ch / 2.0);
-            layer.fill_path(
-                &chip,
-                &paint(pal.base.lerp(Rgb(0, 0, 0), 0.35).skia(0.5)),
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
-            self.blit_center(layer, pm, x + cw / 2.0, cy, 0.92);
-            x += cw + gap;
-        }
     }
 
     fn blit_center(&self, layer: &mut Pixmap, pm: &Pixmap, cx: f32, cy: f32, opacity: f32) {
@@ -563,20 +557,10 @@ impl Scene {
     }
 
     fn draw_avatar(&mut self, layer: &mut Pixmap, cx: f32, cy: f32, r: f32, pal: &Palette, s: f32) {
-        // halo
-        let mut ring = Stroke {
-            width: 6.0 * s,
+        let ring = Stroke {
+            width: 1.0 * s,
             ..Default::default()
         };
-        layer.stroke_path(
-            &circle(cx, cy, r + 2.0 * s),
-            &paint(pal.accent.skia(0.14)),
-            &ring,
-            Transform::identity(),
-            None,
-        );
-        ring.width = 2.0 * s;
-
         if let Some(av) = &self.avatar {
             // scale the (square) avatar into the circle via a pattern shader
             let size = (2.0 * r).round() as u32;

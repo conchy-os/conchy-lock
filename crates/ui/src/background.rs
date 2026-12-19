@@ -70,6 +70,15 @@ pub fn build(
                 *dst = [src[0], src[1], src[2], 255];
             }
         }
+        None if pal.base == Rgb(0, 0, 0) => {
+            pm.fill(Color::BLACK);
+            return Background {
+                width: w,
+                height: h,
+                bgra: pm.data().to_vec(),
+                rgba: pm,
+            };
+        }
         None => gradient_fallback(&mut pm, pal),
     }
 
