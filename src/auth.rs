@@ -24,7 +24,11 @@ pub const PAM_FINGERPRINT_SERVICE: &str = "conchy-lock-fprint";
 
 /// Maximum fingerprint verification attempts per lock session before falling
 /// back to password-only.
-const MAX_FINGERPRINT_ATTEMPTS: usize = 3;
+const MAX_FINGERPRINT_ATTEMPTS: usize = 5;
+
+/// Cooldown between fingerprint attempts so the user has time to lift and
+/// reposition their finger on touch sensors (where `pam_fprintd` has no debounce).
+const FINGERPRINT_RETRY_DELAY: Duration = Duration::from_millis(1500);
 
 /// Authentication method that unlocked the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -441,11 +445,12 @@ fn run_pam_fingerprint(
                 let last_error = client.conversation_mut().last_error.take();
                 match err.0 {
                     PamReturnCode::Auth_Err => {
-                        let msg = last_error
-                            .unwrap_or_else(|| "Fingerprint did not match — try again".to_owned());
+                        let msg = last_error.unwrap_or_else(|| {
+                            "Fingerprint did not match — lift finger & try again".to_owned()
+                        });
                         if attempt + 1 < MAX_FINGERPRINT_ATTEMPTS {
                             on_progress(FingerprintProgress::NoMatch(msg));
-                            if sleep_cancellable(Duration::from_millis(250), cancel) {
+                            if sleep_cancellable(FINGERPRINT_RETRY_DELAY, cancel) {
                                 return FingerprintOutcome::Cancelled;
                             }
                             continue;
@@ -460,7 +465,7 @@ fn run_pam_fingerprint(
                         if let Some(msg) = last_error {
                             if attempt + 1 < MAX_FINGERPRINT_ATTEMPTS {
                                 on_progress(FingerprintProgress::NoMatch(msg));
-                                if sleep_cancellable(Duration::from_millis(250), cancel) {
+                                if sleep_cancellable(FINGERPRINT_RETRY_DELAY, cancel) {
                                     return FingerprintOutcome::Cancelled;
                                 }
                                 continue;

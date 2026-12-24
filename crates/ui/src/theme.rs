@@ -102,14 +102,52 @@ pub fn expand_tilde(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
+/// Returns the shared greeter per-user cache directory (`/var/lib/conchy-greet/users/<username>`).
+pub fn greeter_user_dir(username: &str) -> Option<PathBuf> {
+    if username.is_empty()
+        || username == "."
+        || username == ".."
+        || username.contains('/')
+        || username.contains('\0')
+    {
+        return None;
+    }
+    Some(PathBuf::from("/var/lib/conchy-greet/users").join(username))
+}
+
+/// Returns the user's last applied wallpaper recorded by `conchy-shell`
+/// (`$XDG_STATE_HOME/conchy/wallpaper` or `~/.local/state/conchy/wallpaper`).
+pub fn last_shell_wallpaper() -> Option<PathBuf> {
+    let state_home = std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+    let raw = std::fs::read_to_string(state_home.join("conchy/wallpaper")).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = expand_tilde(trimmed);
+    path.is_file().then_some(path)
+}
+
+/// Loads `theme.kdl` from factory defaults (`/usr/share/conchy/defaults/theme.kdl`),
+/// layered with the user file (`~/.config/conchy/theme.kdl`), falling back to Nord.
 impl Palette {
-    /// Loads `theme.kdl` from factory defaults (`/usr/share/conchy/defaults/theme.kdl`),
-    /// layered with the user file (`~/.config/conchy/theme.kdl`), falling back to Nord.
     pub fn load() -> Self {
         Self::load_layered(
             &defaults_dir().join("theme.kdl"),
             &conchy_config_dir().join("theme.kdl"),
         )
+    }
+
+    /// Loads `theme.kdl` for `username` inside `conchy-greet`: factory defaults
+    /// layered with `/var/lib/conchy-greet/users/<username>/theme.kdl` when present.
+    pub fn load_for_greeter_user(username: &str) -> Self {
+        let user_path = greeter_user_dir(username)
+            .map(|d| d.join("theme.kdl"))
+            .unwrap_or_default();
+        Self::load_layered(&defaults_dir().join("theme.kdl"), &user_path)
     }
 
     /// Loads factory defaults first and applies user overrides on top.
@@ -202,12 +240,36 @@ impl Default for LockConfig {
 
 impl LockConfig {
     /// Loads `lock.kdl` from factory defaults (`/usr/share/conchy/defaults/lock.kdl`),
-    /// layered with the user file (`~/.config/conchy/lock.kdl`).
+    /// layered with the user file (`~/.config/conchy/lock.kdl`). If the user's
+    /// `lock.kdl` does not set `wallpaper`, falls back to the last wallpaper
+    /// recorded by `conchy-shell` before using the factory default wallpaper.
     pub fn load() -> Self {
-        Self::load_layered(
-            &defaults_dir().join("lock.kdl"),
-            &conchy_config_dir().join("lock.kdl"),
-        )
+        let user_path = conchy_config_dir().join("lock.kdl");
+        let user_sets_wallpaper = std::fs::read_to_string(&user_path)
+            .ok()
+            .and_then(|src| src.parse::<KdlDocument>().ok())
+            .is_some_and(|doc| {
+                doc.get("wallpaper")
+                    .and_then(|n| n.get(0))
+                    .and_then(|e| e.value().as_string())
+                    .is_some()
+            });
+        let mut cfg = Self::load_layered(&defaults_dir().join("lock.kdl"), &user_path);
+        if !user_sets_wallpaper {
+            if let Some(wp) = last_shell_wallpaper() {
+                cfg.wallpaper = Some(wp);
+            }
+        }
+        cfg
+    }
+
+    /// Loads `lock.kdl` for `username` inside `conchy-greet`: factory defaults
+    /// layered with `/var/lib/conchy-greet/users/<username>/lock.kdl` when present.
+    pub fn load_for_greeter_user(username: &str) -> Self {
+        let user_path = greeter_user_dir(username)
+            .map(|d| d.join("lock.kdl"))
+            .unwrap_or_default();
+        Self::load_layered(&defaults_dir().join("lock.kdl"), &user_path)
     }
 
     /// Loads factory defaults first and applies user overrides on top.

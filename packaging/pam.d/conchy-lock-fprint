@@ -4,5 +4,5 @@
 # `pam_fprintd.so`, whichever method succeeds first unlocks the session.
 # If this file or `pam_fprintd.so` is absent, conchy-lock falls back cleanly
 # to password-only authentication.
-auth        required    pam_fprintd.so
+auth        required    pam_fprintd.so max-tries=1
 account     include     login
