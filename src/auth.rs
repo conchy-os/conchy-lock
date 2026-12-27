@@ -111,6 +111,9 @@ impl FingerprintBackend {
     /// Enables parallel fingerprint verification only when `/etc/pam.d/conchy-lock-fprint`
     /// is installed; otherwise falls back cleanly to password-only authentication.
     pub fn detect() -> Self {
+        if conchy_lock_ui::input::password_only() {
+            return Self::Disabled;
+        }
         Self::detect_in(Path::new("/etc/pam.d"))
     }
 

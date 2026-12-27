@@ -286,6 +286,18 @@ impl PasswordInput {
     }
 }
 
+/// Match the optional fingerprint step in the system PAM stack. Older
+/// installations without the policy command keep their existing behavior.
+pub fn password_only() -> bool {
+    std::process::Command::new("/usr/bin/conchy-system")
+        .arg("password-only")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
